@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from pathlib import Path
+
+from fastapi import HTTPException
+
+from app.config import get_settings
+from app.models import FileNode, ProjectSettings
+
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+SETTINGS_FILE = ".latexeditor.json"
+
+
+def projects_root() -> Path:
+    root = get_settings().projects_root
+    root.mkdir(parents=True, exist_ok=True)
+    return root.resolve()
+
+
+def validate_project_name(name: str) -> str:
+    if not SAFE_NAME.match(name):
+        raise HTTPException(
+            status_code=400,
+            detail="Project names can only use letters, numbers, dots, dashes, and underscores.",
+        )
+    return name
+
+
+def project_dir(name: str) -> Path:
+    validate_project_name(name)
+    path = (projects_root() / name).resolve()
+    if not str(path).startswith(str(projects_root())):
+        raise HTTPException(status_code=400, detail="Invalid project path.")
+    return path
+
+
+def resolve_under_project(name: str, rel_path: str) -> Path:
+    base = project_dir(name)
+    if not base.exists():
+        raise HTTPException(status_code=404, detail="Project not found.")
+    cleaned = rel_path.replace("\\", "/").lstrip("/")
+    if ".." in Path(cleaned).parts:
+        raise HTTPException(status_code=400, detail="Invalid file path.")
+    target = (base / cleaned).resolve()
+    if not str(target).startswith(str(base)):
+        raise HTTPException(status_code=400, detail="Invalid file path.")
+    return target
+
+
+def default_settings() -> ProjectSettings:
+    return ProjectSettings()
+
+
+def load_settings(name: str) -> ProjectSettings:
+    base = project_dir(name)
+    if not base.exists():
+        raise HTTPException(status_code=404, detail="Project not found.")
+    settings_path = base / SETTINGS_FILE
+    if not settings_path.exists():
+        settings = default_settings()
+        save_settings(name, settings)
+        return settings
+    try:
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
+        return ProjectSettings.model_validate(data)
+    except Exception:
+        return default_settings()
+
+
+def save_settings(name: str, settings: ProjectSettings) -> ProjectSettings:
+    base = project_dir(name)
+    if not base.exists():
+        raise HTTPException(status_code=404, detail="Project not found.")
+    path = base / SETTINGS_FILE
+    path.write_text(settings.model_dump_json(indent=2), encoding="utf-8")
+    return settings
+
+
+def list_projects() -> list[str]:
+    root = projects_root()
+    return sorted(
+        p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")
+    )
+
+
+def create_project(name: str, main_file: str = "main.tex") -> Path:
+    validate_project_name(name)
+    base = project_dir(name)
+    if base.exists():
+        raise HTTPException(status_code=409, detail="A project with that name already exists.")
+    base.mkdir(parents=True)
+    main = base / main_file
+    main.parent.mkdir(parents=True, exist_ok=True)
+    if not main.exists():
+        main.write_text(
+            r"""\documentclass{article}
+\begin{document}
+Hello from LatexEditor.
+\end{document}
+""",
+            encoding="utf-8",
+        )
+    settings = ProjectSettings(main_file=main_file)
+    save_settings(name, settings)
+    return base
+
+
+def delete_project(name: str) -> None:
+    base = project_dir(name)
+    if not base.exists():
+        raise HTTPException(status_code=404, detail="Project not found.")
+    shutil.rmtree(base)
+
+
+def build_tree(name: str) -> list[FileNode]:
+    base = project_dir(name)
+    if not base.exists():
+        raise HTTPException(status_code=404, detail="Project not found.")
+
+    def walk(directory: Path) -> list[FileNode]:
+        nodes: list[FileNode] = []
+        for entry in sorted(directory.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
+            if entry.name.startswith(".") or entry.name == SETTINGS_FILE:
+                continue
+            rel = str(entry.relative_to(base)).replace("\\", "/")
+            if entry.is_dir():
+                nodes.append(
+                    FileNode(name=entry.name, path=rel, type="directory", children=walk(entry))
+                )
+            else:
+                nodes.append(FileNode(name=entry.name, path=rel, type="file"))
+        return nodes
+
+    return walk(base)
+
+
+def read_file(name: str, rel_path: str) -> str:
+    path = resolve_under_project(name, rel_path)
+    if not path.exists() or not path.is_file():
+        raise HTTPException(status_code=404, detail="File not found.")
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail="That file is not plain text and cannot be opened in the editor.")
+
+
+def write_file(name: str, rel_path: str, content: str) -> None:
+    path = resolve_under_project(name, rel_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def create_path(name: str, rel_path: str, content: str = "", is_directory: bool = False) -> None:
+    path = resolve_under_project(name, rel_path)
+    if path.exists():
+        raise HTTPException(status_code=409, detail="That path already exists.")
+    if is_directory:
+        path.mkdir(parents=True, exist_ok=False)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+
+def delete_path(name: str, rel_path: str) -> None:
+    path = resolve_under_project(name, rel_path)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="File not found.")
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()

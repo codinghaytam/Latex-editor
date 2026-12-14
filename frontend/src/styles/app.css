@@ -1,0 +1,402 @@
+:root {
+  --bg: #1e1e1e;
+  --bg-panel: #252526;
+  --bg-toolbar: #2d2d30;
+  --border: #3e3e42;
+  --text: #d4d4d4;
+  --text-dim: #9d9d9d;
+  --accent: #0e639c;
+  --accent-hover: #1177bb;
+  --danger: #f14c4c;
+  --ok: #89d185;
+  --font: "Segoe UI", "SF Pro Text", system-ui, sans-serif;
+  --mono: "Cascadia Code", "Fira Code", "Consolas", monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 13px;
+}
+
+button,
+select,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: var(--accent);
+  border: none;
+  color: #fff;
+  padding: 0.35rem 0.75rem;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+button.ghost {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+button.ghost.active {
+  border-color: var(--accent);
+  color: #fff;
+  background: #094771;
+}
+
+button.ghost.tiny {
+  padding: 0.15rem 0.45rem;
+  font-size: 11px;
+}
+
+select,
+input,
+textarea {
+  background: #1b1b1b;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0.3rem 0.45rem;
+}
+
+.app {
+  display: grid;
+  grid-template-rows: 40px 1fr;
+  height: 100%;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0 0.75rem;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border);
+}
+
+.toolbar .brand {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  margin-right: 0.5rem;
+}
+
+.toolbar .spacer {
+  flex: 1;
+}
+
+.toolbar .status {
+  color: var(--text-dim);
+}
+
+.toolbar .status.error {
+  color: var(--danger);
+}
+
+.toolbar .status.ok {
+  color: var(--ok);
+}
+
+.workspace {
+  min-height: 0;
+  height: 100%;
+}
+
+.panel {
+  background: var(--bg-panel);
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.panel-title {
+  padding: 0.45rem 0.65rem;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.panel-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.35rem 0.65rem;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.panel-title-text {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+}
+
+.panel-badge {
+  font-size: 11px;
+  color: var(--accent-hover);
+}
+
+.file-tree {
+  overflow: auto;
+  padding: 0.35rem 0;
+  flex: 1;
+  min-height: 0;
+}
+
+.file-item {
+  padding: 0.2rem 0.65rem 0.2rem calc(0.65rem + var(--depth, 0) * 12px);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-item:hover,
+.file-item.active {
+  background: #2a2d2e;
+}
+
+.file-item.dir {
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.editor-wrap {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.editor-wrap .monaco-host {
+  flex: 1;
+  min-height: 0;
+}
+
+.right-stack {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.preview-host {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.preview-stack {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.preview-group {
+  flex: 1;
+  min-height: 0;
+}
+
+.preview-pdf-panel,
+.preview-log-panel {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ai-pane {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+}
+
+.pdf-preview {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pdf-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.pdf-canvas-wrap {
+  flex: 1;
+  overflow: auto;
+  background: #111;
+  display: flex;
+  justify-content: center;
+  padding: 0.5rem;
+  min-height: 0;
+}
+
+.pdf-canvas-wrap canvas {
+  max-width: 100%;
+  height: auto;
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+.pdf-empty,
+.log-empty {
+  padding: 0.75rem;
+  color: var(--text-dim);
+}
+
+.log-output {
+  flex: 1;
+  overflow: auto;
+  margin: 0;
+  padding: 0.5rem;
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  background: #1a1a1a;
+  min-height: 0;
+}
+
+.log-collapsed-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 0.65rem;
+  border-top: 1px solid var(--border);
+  background: var(--bg-toolbar);
+  flex-shrink: 0;
+}
+
+.log-collapsed-hint {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.resize-handle {
+  background: var(--border);
+  transition: background 0.12s ease;
+  flex-shrink: 0;
+}
+
+.resize-handle:hover,
+.resize-handle[data-separator][data-active] {
+  background: var(--accent);
+}
+
+.resize-handle.vertical {
+  width: 4px;
+  cursor: col-resize;
+}
+
+.resize-handle.horizontal {
+  height: 4px;
+  cursor: row-resize;
+}
+
+.ai-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas:
+    "provider prompt"
+    "model model";
+  gap: 0.35rem;
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.ai-controls select {
+  min-width: 0;
+}
+
+.ai-controls select[aria-label="AI provider"] {
+  grid-area: provider;
+}
+
+.ai-controls select[aria-label="Prompt template"] {
+  grid-area: prompt;
+}
+
+.ai-controls select[aria-label="AI model"] {
+  grid-area: model;
+}
+
+.ai-messages {
+  flex: 1;
+  overflow: auto;
+  padding: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-height: 0;
+}
+
+.ai-msg {
+  padding: 0.4rem 0.5rem;
+  border-radius: 4px;
+  background: #1b1b1b;
+  border: 1px solid var(--border);
+  white-space: pre-wrap;
+}
+
+.ai-msg.user {
+  border-color: #094771;
+}
+
+.ai-msg.error {
+  border-color: var(--danger);
+  color: #ffb4b4;
+}
+
+.ai-compose {
+  display: flex;
+  gap: 0.35rem;
+  padding: 0.4rem 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.ai-compose textarea {
+  flex: 1;
+  resize: none;
+  min-height: 2.4rem;
+}
+
+.empty-state {
+  padding: 1rem;
+  color: var(--text-dim);
+}

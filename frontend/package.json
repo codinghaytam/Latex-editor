@@ -1,0 +1,31 @@
+{
+  "name": "latexeditor-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "postinstall": "node scripts/copy-dicts.mjs",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@monaco-editor/react": "^4.6.0",
+    "dictionary-en": "^4.0.0",
+    "dictionary-fr": "^3.0.0",
+    "monaco-editor": "^0.52.2",
+    "nspell": "^2.1.5",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-resizable-panels": "^4.12.4"
+  },
+  "devDependencies": {
+    "@types/nspell": "^2.1.6",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "~5.6.3",
+    "vite": "^6.0.6"
+  }
+}

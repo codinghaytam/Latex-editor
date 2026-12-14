@@ -1,0 +1,6 @@
+{
+  "main_file": "main.tex",
+  "engine": "pdflatex",
+  "spell_lang": "en",
+  "autocompile": true
+}

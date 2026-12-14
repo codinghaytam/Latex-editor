@@ -46,13 +46,25 @@ class CreateFile(BaseModel):
 
 class CompileRequest(BaseModel):
     engine: Engine | None = None
+    force: bool = True
+
+
+class CompileDiagnostic(BaseModel):
+    file: str
+    line: int
+    column: int | None = None
+    severity: Literal["error", "warning"]
+    message: str
 
 
 class CompileResult(BaseModel):
     ok: bool
     message: str
     pdf_available: bool = False
+    pdf_updated: bool = False
+    cancelled: bool = False
     log: str = ""
+    diagnostics: list[CompileDiagnostic] = Field(default_factory=list)
 
 
 class ModelOption(BaseModel):

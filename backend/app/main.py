@@ -13,8 +13,8 @@ app = FastAPI(title="LatexEditor", version="0.1.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -30,6 +30,7 @@ def health() -> dict[str, object]:
     return {
         "status": "ok",
         "tex_available": latexmk is not None,
+        "autocompile_debounce_ms": get_settings().autocompile_debounce_ms,
     }
 
 
@@ -58,7 +59,8 @@ if static_root.is_dir() and (static_root / "index.html").exists():
         # Do not shadow API
         if full_path.startswith("api/"):
             return JSONResponse(status_code=404, content={"detail": "Not found"})
-        candidate = static_root / full_path
-        if full_path and candidate.is_file():
+        root = static_root.resolve()
+        candidate = (static_root / full_path).resolve()
+        if full_path and candidate.is_relative_to(root) and candidate.is_file():
             return FileResponse(candidate)
         return FileResponse(static_root / "index.html")

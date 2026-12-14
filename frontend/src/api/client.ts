@@ -20,6 +20,30 @@ export interface FileNode {
   children?: FileNode[];
 }
 
+export interface CompileDiagnostic {
+  file: string;
+  line: number;
+  column?: number | null;
+  severity: "error" | "warning";
+  message: string;
+}
+
+export interface CompileResult {
+  ok: boolean;
+  message: string;
+  pdf_available: boolean;
+  pdf_updated: boolean;
+  cancelled: boolean;
+  log: string;
+  diagnostics: CompileDiagnostic[];
+}
+
+export interface HealthInfo {
+  status: string;
+  tex_available: boolean;
+  autocompile_debounce_ms: number;
+}
+
 export type AiProvider = "chatgpt" | "gemini" | "openrouter";
 
 export interface ModelOption {
@@ -93,7 +117,40 @@ function fileUrl(name: string, path: string): string {
   return `/api/projects/${encodeURIComponent(name)}/files/${encoded}`;
 }
 
+function projectUrl(name: string): string {
+  return `/api/projects/${encodeURIComponent(name)}`;
+}
+
 export const apiClient = {
+  health: () => api<HealthInfo>("/api/health"),
+  createProject: (name: string, mainFile = "main.tex") =>
+    api<ProjectInfo>("/api/projects", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ name, main_file: mainFile }),
+    }),
+  deleteProject: (name: string) =>
+    api<{ status: string }>(projectUrl(name), { method: "DELETE" }),
+  createFile: (name: string, path: string, opts?: { content?: string; isDirectory?: boolean }) =>
+    api<{ status: string }>(`${projectUrl(name)}/files`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        path,
+        content: opts?.content ?? "",
+        is_directory: opts?.isDirectory ?? false,
+      }),
+    }),
+  deleteFile: (name: string, path: string) =>
+    api<{ status: string }>(fileUrl(name, path), { method: "DELETE" }),
+  cancelCompile: (name: string) =>
+    api<{ status: "cancelled" | "idle" }>(`${projectUrl(name)}/compile/cancel`, {
+      method: "POST",
+    }),
+  compileWsUrl: (name: string) => {
+    const proto = window.location.protocol === "https:" ? "wss" : "ws";
+    return `${proto}://${window.location.host}${projectUrl(name)}/compile/ws`;
+  },
   listProjects: () => api<ProjectInfo[]>("/api/projects"),
   getTree: (name: string) => api<FileNode[]>(`/api/projects/${encodeURIComponent(name)}/tree`),
   getFile: (name: string, path: string) =>
@@ -150,6 +207,7 @@ export const apiClient = {
     api<ProviderStatus>(`/api/ai/auth/${encodeURIComponent(provider)}/logout`, {
       method: "POST",
     }),
-  pdfUrl: (name: string) =>
-    `/api/projects/${encodeURIComponent(name)}/pdf?t=${Date.now()}`,
+  /** Cache-busted PDF URL. `tick` keeps the URL stable per compile; omitted → now. */
+  pdfUrl: (name: string, tick?: number) =>
+    `${projectUrl(name)}/pdf?t=${tick ?? Date.now()}`,
 };

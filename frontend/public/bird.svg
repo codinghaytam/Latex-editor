@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="#ffd074">
+  <title>LatexEditor bird</title>
+  <path d="M37 24C31 12 20 7 6 3l14 18-11-4c4 8 10 14 18 17C17 35 9 39 1 46l18-2L7 61l25-15c10-1 16-8 20-17l11-6-10-2c-4-7-12-5-16 3Z"/>
+  <circle cx="46" cy="23" r="2.4" fill="#101823"/>
+  <path d="M19 18c7 3 13 9 20 11-7 1-15-4-20-11Z" fill="#101823"/>
+</svg>

@@ -4,6 +4,7 @@ import {
   type AiAuthFlowStatus,
   type AiConfigInfo,
   type AiProvider,
+  type CompileDiagnostic,
   type ModelOption,
   type PromptInfo,
   type ProviderStatus,
@@ -13,6 +14,8 @@ interface Props {
   providers: ProviderStatus[];
   onProvidersChanged: () => void;
   getContext: () => string;
+  getDiagnostics?: () => CompileDiagnostic[];
+  onInsertText?: (text: string) => void;
 }
 
 interface Msg {
@@ -26,7 +29,31 @@ const DEFAULT_MODELS: Record<AiProvider, string> = {
   openrouter: "openai/gpt-4o-mini",
 };
 
-export function AiPanel({ providers, onProvidersChanged, getContext }: Props) {
+const MAX_CONTEXT_CHARS = 8000;
+const MAX_DIAGNOSTICS = 20;
+
+function buildContext(source: string, diagnostics: CompileDiagnostic[]): string {
+  if (diagnostics.length === 0) return source.slice(0, MAX_CONTEXT_CHARS);
+  const lines = diagnostics
+    .slice(0, MAX_DIAGNOSTICS)
+    .map(
+      (d) =>
+        `- [${d.severity}] ${d.file}:${d.line}${d.column ? `:${d.column}` : ""} ${d.message}`
+    );
+  if (diagnostics.length > MAX_DIAGNOSTICS) {
+    lines.push(`- …and ${diagnostics.length - MAX_DIAGNOSTICS} more`);
+  }
+  const header = `Current compiler diagnostics:\n${lines.join("\n")}\n\nCurrent file:\n`;
+  return header + source.slice(0, Math.max(0, MAX_CONTEXT_CHARS - header.length));
+}
+
+export function AiPanel({
+  providers,
+  onProvidersChanged,
+  getContext,
+  getDiagnostics,
+  onInsertText,
+}: Props) {
   const [provider, setProvider] = useState<AiProvider>("chatgpt");
   const [models, setModels] = useState<ModelOption[]>([]);
   const [selectedModels, setSelectedModels] = useState<Record<AiProvider, string>>(DEFAULT_MODELS);
@@ -35,6 +62,7 @@ export function AiPanel({ providers, onProvidersChanged, getContext }: Props) {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<Msg[]>([]);
   const [busy, setBusy] = useState(false);
+  const [copiedMsg, setCopiedMsg] = useState<number | null>(null);
 
   // In-app auth & settings state (no terminal/CLI access needed)
   const [authFlow, setAuthFlow] = useState<AiAuthFlowStatus | null>(null);
@@ -57,7 +85,7 @@ export function AiPanel({ providers, onProvidersChanged, getContext }: Props) {
         setSelectedModels((current) =>
           list.some((m) => m.id === current[target])
             ? current
-            : { ...current, [target]: list[0].id }
+            : { ...current, [target]: list[0]!.id }
         );
       }
     } catch {
@@ -214,6 +242,16 @@ export function AiPanel({ providers, onProvidersChanged, getContext }: Props) {
     }
   };
 
+  const copyReply = async (index: number, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMsg(index);
+      window.setTimeout(() => setCopiedMsg((c) => (c === index ? null : c)), 1500);
+    } catch {
+      /* ignore clipboard error */
+    }
+  };
+
   const send = async () => {
     const text = input.trim();
     if (!text || busy) return;
@@ -234,7 +272,7 @@ export function AiPanel({ providers, onProvidersChanged, getContext }: Props) {
         model_id: selectedModels[provider],
         prompt_id: promptId,
         message: text,
-        context: getContext().slice(0, 8000),
+        context: buildContext(getContext(), getDiagnostics?.() ?? []),
       });
       setMessages((m) => [...m, { role: "assistant", text: res.reply }]);
     } catch (e) {
@@ -429,7 +467,28 @@ export function AiPanel({ providers, onProvidersChanged, getContext }: Props) {
             key={i}
             className={`ai-msg ${m.role === "user" ? "user" : ""} ${m.role === "error" ? "error" : ""}`}
           >
-            {m.text}
+            <div className="ai-msg-text">{m.text}</div>
+            {m.role === "assistant" ? (
+              <div className="ai-msg-actions">
+                <button
+                  type="button"
+                  className="ghost tiny"
+                  onClick={() => void copyReply(i, m.text)}
+                >
+                  {copiedMsg === i ? "Copied" : "Copy"}
+                </button>
+                {onInsertText ? (
+                  <button
+                    type="button"
+                    className="ghost tiny"
+                    onClick={() => onInsertText(m.text)}
+                    title="Insert at cursor in the editor"
+                  >
+                    Insert
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         ))}
       </div>

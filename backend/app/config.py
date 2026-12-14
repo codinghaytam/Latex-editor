@@ -34,11 +34,20 @@ def _default_static_root() -> Path:
 
 def _detect_bundled_tex_bin() -> Path | None:
     root = _default_app_root()
-    tex_root = root / "tex"
-    bin_root = tex_root / "bin"
-    if not bin_root.is_dir():
-        return None
+    search_roots = [
+        root / "tex" / "bin",
+        root / "runtime" / "tex" / "bin",
+        root / "dist-offline" / "latexeditor-offline" / "runtime" / "tex" / "bin",
+    ]
+    for bin_root in search_roots:
+        if bin_root.is_dir():
+            found = _pick_platform_bin(bin_root)
+            if found is not None:
+                return found
+    return None
 
+
+def _pick_platform_bin(bin_root: Path) -> Path | None:
     system = sys.platform
     machine = platform.machine().lower()
     candidates: list[str] = []
@@ -83,6 +92,8 @@ class Settings(BaseSettings):
     gemini_cli_bin: str = "gemini"
     ai_cli_timeout_seconds: int = 120
     autocompile_debounce_ms: int = 1500
+    compile_timeout_seconds: int = 90
+    compile_max_log_lines: int = 4000
     host: str = "127.0.0.1"
     port: int = 8000
 

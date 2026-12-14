@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-function copyDict(pkg: string, destName: string) {
-  const pkgDir = dirname(require.resolve(`${pkg}/package.json`));
+function copyDict(pkg, destName) {
+  const pkgDir = dirname(require.resolve(pkg));
   const dest = join(root, "public", "dicts", destName);
   mkdirSync(dest, { recursive: true });
   copyFileSync(join(pkgDir, "index.aff"), join(dest, "index.aff"));

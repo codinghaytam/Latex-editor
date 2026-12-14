@@ -10,9 +10,12 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource-variable/ibm-plex-sans": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
     "@monaco-editor/react": "^4.6.0",
     "dictionary-en": "^4.0.0",
     "dictionary-fr": "^3.0.0",
+    "lucide-react": "^1.91.0",
     "monaco-editor": "^0.52.2",
     "nspell": "^2.1.5",
     "pdfjs-dist": "^4.10.38",

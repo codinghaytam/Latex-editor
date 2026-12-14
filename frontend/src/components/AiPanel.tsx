@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   apiClient,
+  type AiAuthFlowStatus,
+  type AiConfigInfo,
   type AiProvider,
   type ModelOption,
   type PromptInfo,
@@ -9,6 +11,7 @@ import {
 
 interface Props {
   providers: ProviderStatus[];
+  onProvidersChanged: () => void;
   getContext: () => string;
 }
 
@@ -23,7 +26,7 @@ const DEFAULT_MODELS: Record<AiProvider, string> = {
   openrouter: "openai/gpt-4o-mini",
 };
 
-export function AiPanel({ providers, getContext }: Props) {
+export function AiPanel({ providers, onProvidersChanged, getContext }: Props) {
   const [provider, setProvider] = useState<AiProvider>("chatgpt");
   const [models, setModels] = useState<ModelOption[]>([]);
   const [selectedModels, setSelectedModels] = useState<Record<AiProvider, string>>(DEFAULT_MODELS);
@@ -33,28 +36,41 @@ export function AiPanel({ providers, getContext }: Props) {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [busy, setBusy] = useState(false);
 
+  // In-app auth & settings state (no terminal/CLI access needed)
+  const [authFlow, setAuthFlow] = useState<AiAuthFlowStatus | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [aiConfig, setAiConfig] = useState<AiConfigInfo | null>(null);
+  const [authModeDraft, setAuthModeDraft] = useState<"auto" | "subscription" | "api">("auto");
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [settingsMsg, setSettingsMsg] = useState("");
+
+  const status = providers.find((p) => p.provider === provider);
+  const supportsSubscription = provider === "chatgpt" || provider === "gemini";
+
+  const loadModels = useCallback(async (target: AiProvider) => {
+    try {
+      const list = await apiClient.models(target);
+      setModels(list);
+      if (list.length > 0) {
+        setSelectedModels((current) =>
+          list.some((m) => m.id === current[target])
+            ? current
+            : { ...current, [target]: list[0].id }
+        );
+      }
+    } catch {
+      setModels([]);
+    }
+  }, []);
+
   useEffect(() => {
-    let cancelled = false;
-    void apiClient
-      .models(provider)
-      .then((list) => {
-        if (cancelled) return;
-        setModels(list);
-        if (list.length > 0) {
-          setSelectedModels((current) =>
-            list.some((m) => m.id === current[provider])
-              ? current
-              : { ...current, [provider]: list[0].id }
-          );
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setModels([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [provider]);
+    void loadModels(provider);
+    setAuthFlow(null);
+    setSettingsMsg("");
+    setApiKeyDraft("");
+  }, [provider, status?.auth_mode, status?.configured, loadModels]);
 
   useEffect(() => {
     let cancelled = false;
@@ -76,7 +92,127 @@ export function AiPanel({ providers, getContext }: Props) {
     };
   }, [provider]);
 
-  const status = providers.find((p) => p.provider === provider);
+  // Poll login status while an in-app OAuth sign-in flow is pending.
+  useEffect(() => {
+    if (!authFlow || authFlow.state !== "pending") return;
+    const timer = window.setInterval(() => {
+      void apiClient
+        .aiLoginStatus(provider)
+        .then((next) => {
+          setAuthFlow(next);
+          if (next.state === "authenticated" || next.state === "error") {
+            onProvidersChanged();
+            void loadModels(provider);
+          }
+        })
+        .catch(() => {
+          /* ignore transient poll error */
+        });
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [authFlow, provider, onProvidersChanged, loadModels]);
+
+  const openSettings = async () => {
+    const nextOpen = !showSettings;
+    setShowSettings(nextOpen);
+    setSettingsMsg("");
+    setApiKeyDraft("");
+    if (nextOpen) {
+      try {
+        const cfg = await apiClient.aiConfig();
+        setAiConfig(cfg);
+        setAuthModeDraft(cfg.ai_auth_mode);
+      } catch {
+        setSettingsMsg("Could not load AI settings.");
+      }
+    }
+  };
+
+  const handleStartLogin = async () => {
+    if (!supportsSubscription || authBusy) return;
+    setAuthBusy(true);
+    setCopiedCode(false);
+    try {
+      const flow = await apiClient.aiStartLogin(provider);
+      setAuthFlow(flow);
+      if (flow.state === "authenticated") {
+        onProvidersChanged();
+        void loadModels(provider);
+      }
+    } catch (e) {
+      setAuthFlow({
+        provider,
+        state: "error",
+        message: e instanceof Error ? e.message : "Could not start sign-in.",
+        provider_status: status ?? {
+          provider,
+          configured: false,
+          message: "Not signed in.",
+        },
+      });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleCancelLogin = async () => {
+    try {
+      await apiClient.aiCancelLogin(provider);
+    } finally {
+      setAuthFlow(null);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (!supportsSubscription || authBusy) return;
+    setAuthBusy(true);
+    try {
+      await apiClient.aiLogout(provider);
+      setAuthFlow(null);
+      onProvidersChanged();
+      void loadModels(provider);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSaveSettings = async (clearKey = false) => {
+    setSettingsMsg("");
+    try {
+      const payload: {
+        ai_auth_mode: "auto" | "subscription" | "api";
+        openai_api_key?: string;
+        gemini_api_key?: string;
+        openrouter_api_key?: string;
+      } = { ai_auth_mode: authModeDraft };
+
+      if (clearKey || apiKeyDraft.trim()) {
+        const val = clearKey ? "" : apiKeyDraft.trim();
+        if (provider === "chatgpt") payload.openai_api_key = val;
+        if (provider === "gemini") payload.gemini_api_key = val;
+        if (provider === "openrouter") payload.openrouter_api_key = val;
+      }
+
+      const updated = await apiClient.saveAiConfig(payload);
+      setAiConfig(updated);
+      setApiKeyDraft("");
+      setSettingsMsg(clearKey ? "API key cleared." : "Saved.");
+      onProvidersChanged();
+      void loadModels(provider);
+    } catch (e) {
+      setSettingsMsg(e instanceof Error ? e.message : "Could not save settings.");
+    }
+  };
+
+  const copyCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      /* ignore clipboard error */
+    }
+  };
 
   const send = async () => {
     const text = input.trim();
@@ -110,6 +246,16 @@ export function AiPanel({ providers, getContext }: Props) {
       setBusy(false);
     }
   };
+
+  const providerLabel =
+    provider === "chatgpt" ? "ChatGPT" : provider === "gemini" ? "Gemini" : "OpenRouter";
+
+  const hasSavedKeyForProvider =
+    provider === "chatgpt"
+      ? Boolean(aiConfig?.has_openai_api_key ?? status?.has_api_key)
+      : provider === "gemini"
+        ? Boolean(aiConfig?.has_gemini_api_key ?? status?.has_api_key)
+        : Boolean(aiConfig?.has_openrouter_api_key ?? status?.has_api_key);
 
   return (
     <>
@@ -150,13 +296,132 @@ export function AiPanel({ providers, getContext }: Props) {
           ))}
         </select>
       </div>
-      {status && !status.configured && <div className="empty-state">{status.message}</div>}
+
+      <div className="ai-auth-bar">
+        <span className={`ai-auth-pill ${status?.configured ? "ok" : "warn"}`}>
+          {status?.auth_mode === "subscription"
+            ? `${providerLabel} Sub`
+            : status?.auth_mode === "api"
+              ? `${providerLabel} API`
+              : "Not connected"}
+        </span>
+        <span className="spacer" />
+        {supportsSubscription && status?.cli_available && !status?.signed_in && (
+          <button
+            type="button"
+            disabled={authBusy}
+            onClick={() => void handleStartLogin()}
+          >
+            {authBusy ? "Starting…" : `Sign in`}
+          </button>
+        )}
+        {supportsSubscription && status?.signed_in && (
+          <button
+            type="button"
+            className="ghost"
+            disabled={authBusy}
+            onClick={() => void handleLogout()}
+          >
+            Sign out
+          </button>
+        )}
+        <button
+          type="button"
+          className={`ghost${showSettings ? " active" : ""}`}
+          onClick={() => void openSettings()}
+        >
+          Settings
+        </button>
+      </div>
+
+      {authFlow && authFlow.state !== "idle" && authFlow.state !== "authenticated" && (
+        <div className={`ai-auth-card ${authFlow.state === "error" ? "error" : ""}`}>
+          <div className="ai-auth-card-msg">{authFlow.message}</div>
+          {authFlow.code && (
+            <div className="ai-auth-code-row">
+              <code className="ai-auth-code">{authFlow.code}</code>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => void copyCode(authFlow.code!)}
+              >
+                {copiedCode ? "Copied" : "Copy code"}
+              </button>
+            </div>
+          )}
+          <div className="ai-auth-actions">
+            {authFlow.url && (
+              <a
+                className="ai-auth-link"
+                href={authFlow.url}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Open Sign-in Page
+              </a>
+            )}
+            <button type="button" className="ghost" onClick={() => void handleCancelLogin()}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showSettings && (
+        <div className="ai-settings-card">
+          <label className="ai-settings-row">
+            <span>Auth mode</span>
+            <select
+              value={authModeDraft}
+              onChange={(e) =>
+                setAuthModeDraft(e.target.value as "auto" | "subscription" | "api")
+              }
+              aria-label="AI auth mode"
+            >
+              <option value="auto">Auto (Subscription, fallback to API)</option>
+              <option value="subscription">Subscription only</option>
+              <option value="api">API key only</option>
+            </select>
+          </label>
+          <label className="ai-settings-row">
+            <span>
+              {providerLabel} API key {hasSavedKeyForProvider ? "(saved)" : "(optional)"}
+            </span>
+            <input
+              type="password"
+              value={apiKeyDraft}
+              onChange={(e) => setApiKeyDraft(e.target.value)}
+              placeholder={hasSavedKeyForProvider ? "Enter new key to replace…" : "Paste API key…"}
+              autoComplete="off"
+            />
+          </label>
+          <div className="ai-auth-actions">
+            <button type="button" onClick={() => void handleSaveSettings(false)}>
+              Save
+            </button>
+            {hasSavedKeyForProvider && (
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => void handleSaveSettings(true)}
+              >
+                Clear key
+              </button>
+            )}
+            {settingsMsg && <span className="ai-settings-msg">{settingsMsg}</span>}
+          </div>
+        </div>
+      )}
+
+      {status && !status.configured && !authFlow && !showSettings && (
+        <div className="empty-state">{status.message}</div>
+      )}
       <div className="ai-messages">
         {messages.length === 0 && (
           <div className="empty-state">
             {status?.configured
               ? `Ask about your document. ${status.message}`
-              : "Ask about your document. Uses your local ChatGPT / Gemini CLI subscription or optional API keys."}
+              : "Connect your ChatGPT / Gemini subscription or add an API key above to start."}
           </div>
         )}
         {messages.map((m, i) => (
@@ -181,7 +446,7 @@ export function AiPanel({ providers, getContext }: Props) {
           }}
         />
         <button type="button" disabled={busy} onClick={() => void send()}>
-          Send
+          {busy ? "…" : "Send"}
         </button>
       </div>
     </>

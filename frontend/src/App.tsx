@@ -86,10 +86,19 @@ export default function App() {
     }
   }, []);
 
+  const refreshProviders = useCallback(async () => {
+    try {
+      const list = await apiClient.providers();
+      setProviders(list);
+    } catch {
+      setProviders([]);
+    }
+  }, []);
+
   useEffect(() => {
     void refreshProjects();
-    void apiClient.providers().then(setProviders).catch(() => setProviders([]));
-  }, [refreshProjects]);
+    void refreshProviders();
+  }, [refreshProjects, refreshProviders]);
 
   // Re-scan projects when the window regains focus (host folder may have changed).
   useEffect(() => {
@@ -392,7 +401,11 @@ export default function App() {
                 <Separator className="resize-handle horizontal" />
                 <Panel id="ai" minSize={12} collapsible className="ai-pane">
                   <div className="panel-title">AI</div>
-                  <AiPanel providers={providers} getContext={() => contentRef.current} />
+                  <AiPanel
+                    providers={providers}
+                    onProvidersChanged={() => void refreshProviders()}
+                    getContext={() => contentRef.current}
+                  />
                 </Panel>
               </Group>
             </Panel>

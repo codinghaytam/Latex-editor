@@ -1,19 +1,36 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import tempfile
 from typing import Literal
 
 import httpx
 from fastapi import HTTPException
 
-from app.config import get_settings
-from app.models import AiChatRequest, AiChatResponse, ModelOption, PromptInfo, ProviderStatus
+from app.config import _default_app_root, get_settings
+from app.models import (
+    AiAuthFlowStatus,
+    AiChatRequest,
+    AiChatResponse,
+    AiConfigInfo,
+    AiConfigUpdate,
+    ModelOption,
+    PromptInfo,
+    ProviderStatus,
+)
 
 AuthMode = Literal["subscription", "api", "none"]
+
+ANSI_ESCAPE_RE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
+URL_RE = re.compile(r"https://[^\s\"'<>]+")
+DEVICE_CODE_RE = re.compile(r"\b[A-Z0-9]{4,5}-[A-Z0-9]{4,5}\b")
 
 SUBSCRIPTION_MODEL_OPTIONS: dict[str, list[ModelOption]] = {
     "chatgpt": [
@@ -52,51 +69,142 @@ API_MODEL_OPTIONS: dict[str, list[ModelOption]] = {
 }
 
 
+@dataclass
+class _LoginSession:
+    provider: str
+    state: Literal["idle", "pending", "authenticated", "error"] = "idle"
+    url: str | None = None
+    code: str | None = None
+    message: str = ""
+    proc: asyncio.subprocess.Process | None = None
+    task: asyncio.Task[None] | None = None
+    lines: list[str] = field(default_factory=list)
+
+
+_LOGIN_SESSIONS: dict[str, _LoginSession] = {}
+
+
 def prompts_root() -> Path:
     return get_settings().prompts_root
 
 
-def _resolve_cli(cmd: str) -> str | None:
+def _resolve_cli(cmd: str) -> tuple[str | None, dict[str, str]]:
+    """Find a runnable CLI binary and return (path, env_overrides).
+
+    Handles direct paths, PATH binaries, and version-manager installs (mise/nvm)
+    where a shim on PATH may point at a different active Node version.
+    """
+    env = os.environ.copy()
     if not cmd:
-        return None
+        return None, env
+
     candidate = Path(cmd).expanduser()
     if candidate.is_file():
-        return str(candidate)
-    return shutil.which(cmd)
+        parent = str(candidate.parent)
+        env["PATH"] = os.pathsep.join([parent, env.get("PATH", "")])
+        return str(candidate), env
+
+    found = shutil.which(cmd)
+    # If PATH points to a mise shim, prefer the concrete install binary so it
+    # works regardless of which Node version is globally active.
+    is_mise_shim = bool(found and ("/mise/shims/" in found or "\\mise\\shims\\" in found))
+    if not found or is_mise_shim:
+        home = Path.home()
+        search_globs = [
+            home / ".local" / "share" / "mise" / "installs" / "node",
+            home / ".nvm" / "versions" / "node",
+        ]
+        for base in search_globs:
+            if not base.is_dir():
+                continue
+            for ver_dir in sorted(base.iterdir(), reverse=True):
+                bin_path = ver_dir / "bin" / cmd
+                if bin_path.is_file() and os.access(bin_path, os.X_OK):
+                    env["PATH"] = os.pathsep.join([str(bin_path.parent), env.get("PATH", "")])
+                    return str(bin_path), env
+        for extra_dir in (home / ".npm-global" / "bin", home / ".local" / "bin"):
+            bin_path = extra_dir / cmd
+            if bin_path.is_file() and os.access(bin_path, os.X_OK):
+                env["PATH"] = os.pathsep.join([str(extra_dir), env.get("PATH", "")])
+                return str(bin_path), env
+
+    return found, env
+
+
+def _codex_signed_in() -> bool:
+    codex_bin, env = _resolve_cli(get_settings().codex_cli_bin)
+    if not codex_bin:
+        return False
+    try:
+        res = subprocess.run(
+            [codex_bin, "login", "status"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        combined = f"{res.stdout}\n{res.stderr}".lower()
+        return res.returncode == 0 and "not logged in" not in combined
+    except Exception:
+        return False
+
+
+def _gemini_creds_path() -> Path:
+    return Path.home() / ".gemini" / "oauth_creds.json"
+
+
+def _gemini_signed_in() -> bool:
+    creds = _gemini_creds_path()
+    try:
+        return creds.is_file() and creds.stat().st_size > 2
+    except OSError:
+        return False
+
+
+def _is_subscription_signed_in(provider: str) -> bool:
+    if provider == "chatgpt":
+        return _codex_signed_in()
+    if provider == "gemini":
+        return _gemini_signed_in()
+    return False
+
+
+def _provider_flags(provider: str) -> tuple[bool, bool, bool]:
+    """Return (cli_available, signed_in, has_api_key)."""
+    settings = get_settings()
+    if provider == "chatgpt":
+        cli_ok = _resolve_cli(settings.codex_cli_bin)[0] is not None
+        signed_in = _codex_signed_in() if cli_ok else False
+        has_key = bool(settings.openai_api_key.strip())
+        return cli_ok, signed_in, has_key
+    if provider == "gemini":
+        cli_ok = _resolve_cli(settings.gemini_cli_bin)[0] is not None
+        signed_in = _gemini_signed_in() if cli_ok else False
+        has_key = bool(settings.gemini_api_key.strip())
+        return cli_ok, signed_in, has_key
+    if provider == "openrouter":
+        return False, False, bool(settings.openrouter_api_key.strip())
+    raise HTTPException(status_code=400, detail="Unknown AI provider.")
 
 
 def _resolve_provider_mode(provider: str) -> AuthMode:
     settings = get_settings()
     pref = settings.ai_auth_mode.strip().lower()
+    cli_ok, signed_in, has_key = _provider_flags(provider)
 
-    if provider == "chatgpt":
-        has_cli = _resolve_cli(settings.codex_cli_bin) is not None
-        has_key = bool(settings.openai_api_key.strip())
+    if provider in ("chatgpt", "gemini"):
         if pref == "subscription":
-            return "subscription" if has_cli else "none"
+            return "subscription" if (cli_ok and signed_in) else "none"
         if pref == "api":
             return "api" if has_key else "none"
-        if has_cli:
-            return "subscription"
-        if has_key:
-            return "api"
-        return "none"
-
-    if provider == "gemini":
-        has_cli = _resolve_cli(settings.gemini_cli_bin) is not None
-        has_key = bool(settings.gemini_api_key.strip())
-        if pref == "subscription":
-            return "subscription" if has_cli else "none"
-        if pref == "api":
-            return "api" if has_key else "none"
-        if has_cli:
+        if cli_ok and signed_in:
             return "subscription"
         if has_key:
             return "api"
         return "none"
 
     if provider == "openrouter":
-        return "api" if bool(settings.openrouter_api_key.strip()) else "none"
+        return "api" if has_key else "none"
 
     raise HTTPException(status_code=400, detail="Unknown AI provider.")
 
@@ -107,7 +215,11 @@ def list_models(provider: str) -> list[ModelOption]:
     mode = _resolve_provider_mode(provider)
     if mode == "subscription" and provider in SUBSCRIPTION_MODEL_OPTIONS:
         return SUBSCRIPTION_MODEL_OPTIONS[provider]
-    if mode == "none" and provider in SUBSCRIPTION_MODEL_OPTIONS and get_settings().ai_auth_mode.strip().lower() != "api":
+    if (
+        mode == "none"
+        and provider in SUBSCRIPTION_MODEL_OPTIONS
+        and get_settings().ai_auth_mode.strip().lower() != "api"
+    ):
         return SUBSCRIPTION_MODEL_OPTIONS[provider]
     return API_MODEL_OPTIONS[provider]
 
@@ -158,27 +270,43 @@ def load_system_prompt(provider: str, prompt_id: str) -> tuple[str, dict]:
 
 
 def provider_status(provider: str) -> ProviderStatus:
+    cli_ok, signed_in, has_key = _provider_flags(provider)
     mode = _resolve_provider_mode(provider)
+
     if provider == "chatgpt":
         if mode == "subscription":
             return ProviderStatus(
                 provider=provider,
                 configured=True,
                 auth_mode="subscription",
-                message="Ready (ChatGPT subscription via Codex CLI).",
+                cli_available=cli_ok,
+                signed_in=signed_in,
+                has_api_key=has_key,
+                message="Signed in with ChatGPT subscription.",
             )
         if mode == "api":
             return ProviderStatus(
                 provider=provider,
                 configured=True,
                 auth_mode="api",
+                cli_available=cli_ok,
+                signed_in=signed_in,
+                has_api_key=has_key,
                 message="Ready (OpenAI API key).",
             )
+        msg = (
+            "Click Sign in to connect your ChatGPT subscription (or add an OpenAI API key in Settings)."
+            if cli_ok
+            else "Add an OpenAI API key in Settings, or install Codex CLI for ChatGPT subscription sign-in."
+        )
         return ProviderStatus(
             provider=provider,
             configured=False,
             auth_mode="none",
-            message="Install Codex CLI and run `codex login` for your ChatGPT subscription (or set OPENAI_API_KEY).",
+            cli_available=cli_ok,
+            signed_in=signed_in,
+            has_api_key=has_key,
+            message=msg,
         )
 
     if provider == "gemini":
@@ -187,20 +315,34 @@ def provider_status(provider: str) -> ProviderStatus:
                 provider=provider,
                 configured=True,
                 auth_mode="subscription",
-                message="Ready (Gemini subscription via Gemini CLI).",
+                cli_available=cli_ok,
+                signed_in=signed_in,
+                has_api_key=has_key,
+                message="Signed in with Gemini subscription.",
             )
         if mode == "api":
             return ProviderStatus(
                 provider=provider,
                 configured=True,
                 auth_mode="api",
+                cli_available=cli_ok,
+                signed_in=signed_in,
+                has_api_key=has_key,
                 message="Ready (Gemini API key).",
             )
+        msg = (
+            "Click Sign in to connect your Google/Gemini subscription (or add a Gemini API key in Settings)."
+            if cli_ok
+            else "Add a Gemini API key in Settings, or install Gemini CLI for Google subscription sign-in."
+        )
         return ProviderStatus(
             provider=provider,
             configured=False,
             auth_mode="none",
-            message="Install Gemini CLI and run `gemini` to sign in with your Google/Gemini subscription (or set GEMINI_API_KEY).",
+            cli_available=cli_ok,
+            signed_in=signed_in,
+            has_api_key=has_key,
+            message=msg,
         )
 
     if provider == "openrouter":
@@ -209,16 +351,279 @@ def provider_status(provider: str) -> ProviderStatus:
                 provider=provider,
                 configured=True,
                 auth_mode="api",
+                cli_available=False,
+                signed_in=False,
+                has_api_key=True,
                 message="Ready (OpenRouter API key).",
             )
         return ProviderStatus(
             provider=provider,
             configured=False,
             auth_mode="none",
-            message="Add your OpenRouter API key to use OpenRouter.",
+            cli_available=False,
+            signed_in=False,
+            has_api_key=False,
+            message="Add an OpenRouter API key in Settings to use OpenRouter.",
         )
 
     raise HTTPException(status_code=400, detail="Unknown AI provider.")
+
+
+def _clean_line(raw: str) -> str:
+    return ANSI_ESCAPE_RE.sub("", raw).strip()
+
+
+async def _terminate_session(provider: str) -> None:
+    session = _LOGIN_SESSIONS.pop(provider, None)
+    if not session:
+        return
+    if session.proc and session.proc.returncode is None:
+        try:
+            session.proc.terminate()
+            await asyncio.wait_for(session.proc.wait(), timeout=2.0)
+        except Exception:
+            try:
+                session.proc.kill()
+            except Exception:
+                pass
+    if session.task and not session.task.done():
+        session.task.cancel()
+
+
+async def start_login(provider: str) -> AiAuthFlowStatus:
+    if provider not in ("chatgpt", "gemini"):
+        raise HTTPException(status_code=400, detail="Subscription sign-in is only supported for ChatGPT and Gemini.")
+
+    if _is_subscription_signed_in(provider):
+        return AiAuthFlowStatus(
+            provider=provider,
+            state="authenticated",
+            message=f"Already signed in to {provider.capitalize()}.",
+            provider_status=provider_status(provider),
+        )
+
+    await _terminate_session(provider)
+
+    settings = get_settings()
+    cli_name = settings.codex_cli_bin if provider == "chatgpt" else settings.gemini_cli_bin
+    cli_bin, env = _resolve_cli(cli_name)
+    if not cli_bin:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Subscription sign-in backend ({cli_name}) is not installed on this machine. Use Settings to enter an API key instead.",
+        )
+
+    if provider == "chatgpt":
+        cmd = [cli_bin, "login", "--device-auth"]
+    else:
+        cmd = [cli_bin]
+        env["NO_BROWSER"] = "true"
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        env=env,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+
+    session = _LoginSession(
+        provider=provider,
+        state="pending",
+        message="Starting sign-in flow…",
+        proc=proc,
+    )
+    _LOGIN_SESSIONS[provider] = session
+    ready_event = asyncio.Event()
+
+    async def _watch() -> None:
+        assert proc.stdout is not None
+        try:
+            while True:
+                raw = await proc.stdout.readline()
+                if not raw:
+                    break
+                line = _clean_line(raw.decode("utf-8", errors="replace"))
+                if not line:
+                    continue
+                session.lines.append(line)
+                if not session.url:
+                    url_m = URL_RE.search(line)
+                    if url_m:
+                        session.url = url_m.group(0).rstrip(".,);")
+                if not session.code:
+                    code_m = DEVICE_CODE_RE.search(line)
+                    if code_m:
+                        session.code = code_m.group(0)
+                if session.url and (provider == "gemini" or session.code):
+                    session.message = (
+                        "Open the sign-in link and enter the code below."
+                        if session.code
+                        else "Open the sign-in link in your browser to finish signing in."
+                    )
+                    ready_event.set()
+            rc = await proc.wait()
+            if _is_subscription_signed_in(provider) or rc == 0:
+                session.state = "authenticated"
+                session.message = "Signed in successfully."
+            else:
+                session.state = "error"
+                session.message = (
+                    session.lines[-1] if session.lines else "Sign-in did not complete. Try again."
+                )
+        except asyncio.CancelledError:
+            session.state = "idle"
+            session.message = "Sign-in cancelled."
+        except Exception as exc:
+            session.state = "error"
+            session.message = f"Sign-in failed: {exc}"
+        finally:
+            ready_event.set()
+
+    session.task = asyncio.create_task(_watch())
+
+    # Wait briefly so URL & device code are populated in the initial response.
+    try:
+        await asyncio.wait_for(ready_event.wait(), timeout=5.0)
+    except asyncio.TimeoutError:
+        if session.url:
+            session.message = "Open the sign-in link in your browser to finish signing in."
+        else:
+            session.message = "Waiting for sign-in confirmation in your browser…"
+
+    return get_login_status(provider)
+
+
+def get_login_status(provider: str) -> AiAuthFlowStatus:
+    if provider not in ("chatgpt", "gemini", "openrouter"):
+        raise HTTPException(status_code=400, detail="Unknown AI provider.")
+
+    pstatus = provider_status(provider)
+    session = _LOGIN_SESSIONS.get(provider)
+
+    if pstatus.signed_in:
+        if session and session.state == "pending":
+            session.state = "authenticated"
+            session.message = "Signed in successfully."
+        return AiAuthFlowStatus(
+            provider=provider,
+            state="authenticated",
+            url=session.url if session else None,
+            code=session.code if session else None,
+            message=pstatus.message,
+            provider_status=pstatus,
+        )
+
+    if session:
+        return AiAuthFlowStatus(
+            provider=provider,
+            state=session.state,
+            url=session.url,
+            code=session.code,
+            message=session.message,
+            provider_status=pstatus,
+        )
+
+    return AiAuthFlowStatus(
+        provider=provider,
+        state="idle",
+        message=pstatus.message,
+        provider_status=pstatus,
+    )
+
+
+async def cancel_login(provider: str) -> AiAuthFlowStatus:
+    await _terminate_session(provider)
+    return get_login_status(provider)
+
+
+async def logout(provider: str) -> ProviderStatus:
+    if provider not in ("chatgpt", "gemini"):
+        raise HTTPException(status_code=400, detail="Subscription sign-out is only supported for ChatGPT and Gemini.")
+    await _terminate_session(provider)
+
+    if provider == "chatgpt":
+        codex_bin, env = _resolve_cli(get_settings().codex_cli_bin)
+        if codex_bin:
+            proc = await asyncio.create_subprocess_exec(
+                codex_bin,
+                "logout",
+                env=env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await proc.wait()
+    elif provider == "gemini":
+        for fname in ("oauth_creds.json", "google_accounts.json"):
+            p = Path.home() / ".gemini" / fname
+            if p.is_file():
+                p.unlink(missing_ok=True)
+
+    return provider_status(provider)
+
+
+def get_ai_config() -> AiConfigInfo:
+    s = get_settings()
+    mode = s.ai_auth_mode.strip().lower()
+    if mode not in ("auto", "subscription", "api"):
+        mode = "auto"
+    return AiConfigInfo(
+        ai_auth_mode=mode,  # type: ignore[arg-type]
+        has_openai_api_key=bool(s.openai_api_key.strip()),
+        has_gemini_api_key=bool(s.gemini_api_key.strip()),
+        has_openrouter_api_key=bool(s.openrouter_api_key.strip()),
+    )
+
+
+def _upsert_env_file(env_path: Path, updates: dict[str, str]) -> None:
+    lines: list[str] = []
+    if env_path.is_file():
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+
+    remaining = dict(updates)
+    new_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in line:
+            new_lines.append(line)
+            continue
+        key = line.split("=", 1)[0].strip()
+        if key in remaining:
+            val = remaining.pop(key)
+            new_lines.append(f"{key}={val}")
+        else:
+            new_lines.append(line)
+
+    for key, val in remaining.items():
+        new_lines.append(f"{key}={val}")
+
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    try:
+        os.chmod(env_path, 0o600)
+    except OSError:
+        pass
+
+
+def update_ai_config(body: AiConfigUpdate) -> AiConfigInfo:
+    updates: dict[str, str] = {}
+    if body.ai_auth_mode is not None:
+        updates["AI_AUTH_MODE"] = body.ai_auth_mode
+    if body.openai_api_key is not None:
+        updates["OPENAI_API_KEY"] = body.openai_api_key.strip()
+    if body.gemini_api_key is not None:
+        updates["GEMINI_API_KEY"] = body.gemini_api_key.strip()
+    if body.openrouter_api_key is not None:
+        updates["OPENROUTER_API_KEY"] = body.openrouter_api_key.strip()
+
+    if updates:
+        env_path = _default_app_root() / ".env"
+        _upsert_env_file(env_path, updates)
+        for key, val in updates.items():
+            os.environ[key] = val
+        get_settings.cache_clear()
+
+    return get_ai_config()
 
 
 def _compose_cli_prompt(system: str, user_content: str) -> str:
@@ -232,6 +637,7 @@ def _compose_cli_prompt(system: str, user_content: str) -> str:
 
 async def _run_cli_subprocess(
     cmd: list[str],
+    env: dict[str, str],
     prompt_text: str,
     timeout_s: int,
     login_hint: str,
@@ -239,6 +645,7 @@ async def _run_cli_subprocess(
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
+            env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -256,7 +663,7 @@ async def _run_cli_subprocess(
         await proc.wait()
         raise HTTPException(
             status_code=504,
-            detail=f"AI CLI timed out after {timeout_s}s. Try a shorter prompt or retry.",
+            detail=f"AI request timed out after {timeout_s}s. Try a shorter prompt or retry.",
         )
 
     return (
@@ -268,11 +675,11 @@ async def _run_cli_subprocess(
 
 async def _chatgpt_subscription(system: str, user: str, model_id: str | None) -> str:
     settings = get_settings()
-    codex_bin = _resolve_cli(settings.codex_cli_bin)
+    codex_bin, env = _resolve_cli(settings.codex_cli_bin)
     if not codex_bin:
         raise HTTPException(
             status_code=400,
-            detail="Codex CLI not found. Install it and run `codex login`.",
+            detail="ChatGPT subscription backend not available. Use Settings to enter an OpenAI API key.",
         )
 
     prompt_text = _compose_cli_prompt(system, user)
@@ -296,9 +703,10 @@ async def _chatgpt_subscription(system: str, user: str, model_id: str | None) ->
 
         code, stdout, stderr = await _run_cli_subprocess(
             cmd,
+            env,
             prompt_text,
             timeout_s=settings.ai_cli_timeout_seconds,
-            login_hint="Codex CLI not found. Install it and run `codex login`.",
+            login_hint="ChatGPT subscription backend not available.",
         )
 
         reply = out_file.read_text(encoding="utf-8", errors="replace").strip() if out_file.is_file() else ""
@@ -307,22 +715,22 @@ async def _chatgpt_subscription(system: str, user: str, model_id: str | None) ->
         if code == 0 and stdout:
             return stdout
 
-        detail = (stderr or stdout or "Codex CLI request failed.").splitlines()[-1]
+        detail = (stderr or stdout or "ChatGPT subscription request failed.").splitlines()[-1]
         if any(k in (stderr + stdout).lower() for k in ("login", "auth", "unauthorized", "not logged in")):
             raise HTTPException(
                 status_code=502,
-                detail="Codex CLI is not signed in. Run `codex login` in your terminal and try again.",
+                detail="Your ChatGPT session expired. Click Sign in in the AI panel to reconnect.",
             )
-        raise HTTPException(status_code=502, detail=f"ChatGPT (Codex CLI) error: {detail[:240]}")
+        raise HTTPException(status_code=502, detail=f"ChatGPT error: {detail[:240]}")
 
 
 async def _gemini_subscription(system: str, user: str, model_id: str | None) -> str:
     settings = get_settings()
-    gemini_bin = _resolve_cli(settings.gemini_cli_bin)
+    gemini_bin, env = _resolve_cli(settings.gemini_cli_bin)
     if not gemini_bin:
         raise HTTPException(
             status_code=400,
-            detail="Gemini CLI not found. Install it and run `gemini` to sign in.",
+            detail="Gemini subscription backend not available. Use Settings to enter a Gemini API key.",
         )
 
     prompt_text = _compose_cli_prompt(system, user)
@@ -339,22 +747,23 @@ async def _gemini_subscription(system: str, user: str, model_id: str | None) -> 
 
     code, stdout, stderr = await _run_cli_subprocess(
         cmd,
+        env,
         prompt_text,
         timeout_s=settings.ai_cli_timeout_seconds,
-        login_hint="Gemini CLI not found. Install it and run `gemini` to sign in.",
+        login_hint="Gemini subscription backend not available.",
     )
 
     if code == 0 and stdout:
         return stdout
 
     combined = f"{stderr}\n{stdout}".strip()
-    detail = (stderr or stdout or "Gemini CLI request failed.").splitlines()[-1]
+    detail = (stderr or stdout or "Gemini subscription request failed.").splitlines()[-1]
     if any(k in combined.lower() for k in ("login", "auth", "oauth", "not logged in", "credentials")):
         raise HTTPException(
             status_code=502,
-            detail="Gemini CLI is not signed in. Run `gemini` in your terminal to complete Google login.",
+            detail="Your Gemini session expired. Click Sign in in the AI panel to reconnect.",
         )
-    raise HTTPException(status_code=502, detail=f"Gemini CLI error: {detail[:240]}")
+    raise HTTPException(status_code=502, detail=f"Gemini error: {detail[:240]}")
 
 
 async def chat(req: AiChatRequest) -> AiChatResponse:

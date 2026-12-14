@@ -86,3 +86,29 @@ class ProviderStatus(BaseModel):
     configured: bool
     message: str
     auth_mode: Literal["subscription", "api", "none"] = "none"
+    cli_available: bool = False
+    signed_in: bool = False
+    has_api_key: bool = False
+
+
+class AiAuthFlowStatus(BaseModel):
+    provider: str
+    state: Literal["idle", "pending", "authenticated", "error"] = "idle"
+    url: str | None = None
+    code: str | None = None
+    message: str = ""
+    provider_status: ProviderStatus
+
+
+class AiConfigInfo(BaseModel):
+    ai_auth_mode: Literal["auto", "subscription", "api"] = "auto"
+    has_openai_api_key: bool = False
+    has_gemini_api_key: bool = False
+    has_openrouter_api_key: bool = False
+
+
+class AiConfigUpdate(BaseModel):
+    ai_auth_mode: Literal["auto", "subscription", "api"] | None = None
+    openai_api_key: str | None = None
+    gemini_api_key: str | None = None
+    openrouter_api_key: str | None = None

@@ -39,6 +39,32 @@ export interface ProviderStatus {
   configured: boolean;
   message: string;
   auth_mode?: "subscription" | "api" | "none";
+  cli_available?: boolean;
+  signed_in?: boolean;
+  has_api_key?: boolean;
+}
+
+export interface AiAuthFlowStatus {
+  provider: string;
+  state: "idle" | "pending" | "authenticated" | "error";
+  url?: string | null;
+  code?: string | null;
+  message: string;
+  provider_status: ProviderStatus;
+}
+
+export interface AiConfigInfo {
+  ai_auth_mode: "auto" | "subscription" | "api";
+  has_openai_api_key: boolean;
+  has_gemini_api_key: boolean;
+  has_openrouter_api_key: boolean;
+}
+
+export interface AiConfigUpdate {
+  ai_auth_mode?: "auto" | "subscription" | "api";
+  openai_api_key?: string;
+  gemini_api_key?: string;
+  openrouter_api_key?: string;
 }
 
 const jsonHeaders = { "Content-Type": "application/json" };
@@ -102,6 +128,27 @@ export const apiClient = {
       method: "POST",
       headers: jsonHeaders,
       body: JSON.stringify(body),
+    }),
+  aiConfig: () => api<AiConfigInfo>("/api/ai/config"),
+  saveAiConfig: (body: AiConfigUpdate) =>
+    api<AiConfigInfo>("/api/ai/config", {
+      method: "PUT",
+      headers: jsonHeaders,
+      body: JSON.stringify(body),
+    }),
+  aiStartLogin: (provider: AiProvider) =>
+    api<AiAuthFlowStatus>(`/api/ai/auth/${encodeURIComponent(provider)}/login`, {
+      method: "POST",
+    }),
+  aiLoginStatus: (provider: AiProvider) =>
+    api<AiAuthFlowStatus>(`/api/ai/auth/${encodeURIComponent(provider)}/status`),
+  aiCancelLogin: (provider: AiProvider) =>
+    api<AiAuthFlowStatus>(`/api/ai/auth/${encodeURIComponent(provider)}/cancel`, {
+      method: "POST",
+    }),
+  aiLogout: (provider: AiProvider) =>
+    api<ProviderStatus>(`/api/ai/auth/${encodeURIComponent(provider)}/logout`, {
+      method: "POST",
     }),
   pdfUrl: (name: string) =>
     `/api/projects/${encodeURIComponent(name)}/pdf?t=${Date.now()}`,

@@ -34,6 +34,10 @@ AUX_SUFFIXES = (
     ".ind",
 )
 
+# Formats every supported engine can include.
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".pdf", ".eps")
+MAX_IMAGE_BYTES = 50 * 1024 * 1024
+
 
 def projects_root() -> Path:
     root = get_settings().projects_root
@@ -205,6 +209,28 @@ def write_file(name: str, rel_path: str, content: str) -> None:
         raise HTTPException(status_code=400, detail="That path is a folder, not a file.")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
+
+
+def store_image(name: str, rel_path: str, data: bytes) -> str:
+    """Save an uploaded image without ever replacing a file. Returns the path used."""
+    path = resolve_under_project(name, rel_path)
+    base = project_dir(name)
+    if not base.exists():
+        raise HTTPException(status_code=404, detail="Project not found.")
+    if path.suffix.lower() not in IMAGE_SUFFIXES:
+        raise HTTPException(status_code=400, detail="Use a PNG, JPG, PDF or EPS image.")
+    if not data:
+        raise HTTPException(status_code=400, detail="That image is empty.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stem, number = path.stem, 1
+    while True:
+        try:
+            with path.open("xb") as handle:
+                handle.write(data)
+            return path.relative_to(base).as_posix()
+        except FileExistsError:
+            number += 1
+            path = path.with_name(f"{stem}-{number}{path.suffix}")
 
 
 def create_path(name: str, rel_path: str, content: str = "", is_directory: bool = False) -> None:

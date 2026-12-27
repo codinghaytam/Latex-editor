@@ -1,6 +1,6 @@
 # AGENTS.md: LatexEditor project context
 
-Read this before working on the repo. It describes the app as of **2026-12-20** (commit `fff20e8`). If something here disagrees with the code, the code is right. Update this file when you change something it describes.
+Read this before working on the repo. It describes the app as of **2026-12-22**. If something here disagrees with the code, the code is right. Update this file when you change something it describes.
 
 Related docs: `README.md` (install/run), `PRODUCT.md` (product intent), `DESIGN.md` (visual rules). Keep to all three.
 
@@ -23,10 +23,11 @@ Design rules from `DESIGN.md`:
 - the log and AI assistant open on demand
 - on narrow screens, one pane shows at a time with persistent navigation
 
-Maturity: an MVP that has been polished and works. README calls it "Phase 0–1". There are 3 commits on `main`:
+Maturity: an MVP that has been polished and works. README calls it "Phase 0–1". Milestones so far:
 1. MVP, offline bundle, subscription AI
 2. in-app AI sign-in and settings UI
 3. live compile rewrite, editor redesign, test suite
+4. element sidebar: insert and edit tables, figures, equations, citations and so on
 
 ## 2. Repo layout
 
@@ -41,14 +42,18 @@ backend/app/
     projects.py      project/file CRUD, name + path-traversal validation, tree (hides aux files)
     compile.py       latexmk runner, cancel/supersede, process-tree kill, log parsing → diagnostics
     ai.py            ChatGPT/Gemini/OpenRouter; subscription CLIs (codex/gemini) or API keys; login flows
-backend/tests/test_app.py   26 unittest tests (real latexmk; see §7)
+backend/tests/test_app.py   28 unittest tests (real latexmk; see §7)
 frontend/src/
-  App.tsx            ~1170 lines: all app state (projects, file, save, compile WS, layout, theme, panes)
+  App.tsx            ~1330 lines: all app state (projects, file, save, compile WS, layout, theme, panes)
   api/client.ts      typed fetch wrapper + TS mirrors of backend models
-  components/        MonacoEditor, FileTree, PdfPreview (pdf.js), PreviewStack, LogPanel, Outline, AiPanel
+  components/        MonacoEditor, FileTree, PdfPreview (pdf.js), PreviewStack, LogPanel, Outline, AiPanel,
+                     ElementSidebar (picker + forms), ElementFields (form controls, grid editor)
+  elements/          the element engine, no React: definitions.ts (catalogue), document.ts (find, place,
+                     preamble), latex.ts (scanner, escaping), slash.ts ("/" menu), elements.test.ts
   editor/            latexLanguage.ts (Monarch grammar LaTeX+BibTeX, completions/snippets),
                      latexThemes.ts (ink, dark+, monokai, light+), monacoSetup.ts (local Monaco, no CDN)
-  hooks/             spellcheck.ts (nspell, LaTeX masking, Monaco markers), useDebouncedCallback.ts
+  hooks/             spellcheck.ts (nspell, LaTeX masking, Monaco markers), useDebouncedCallback.ts,
+                     useElementAtCursor.ts
   styles/app.css     the only stylesheet
 frontend/public/dicts/{en,fr}   Hunspell dicts (copied by scripts/copy-dicts.mjs on postinstall)
 prompts/<provider>/<id>/{meta.json,system.md}   AI system prompt suites (chatgpt, gemini, openrouter)
@@ -83,6 +88,7 @@ Dockerfile, docker-compose.yml
 - `GET /projects/{name}/tree`
 - `GET/PUT/DELETE /projects/{name}/files/{path}`
 - `POST /projects/{name}/files` (create a file or directory)
+- `PUT /projects/{name}/images/{path}` (raw body; PNG/JPG/PDF/EPS up to 50 MB; never overwrites, returns the path used)
 
 **Compile** (`routers/compile.py`):
 - `POST /projects/{name}/compile` returns a `CompileResult`.
@@ -109,7 +115,7 @@ Dockerfile, docker-compose.yml
 - **Build output:** goes to `<project>/.latexeditor-build/<engine>/`, which contains its own `.gitignore`. After a successful compile, the PDF is copied **atomically** to `.latexeditor-build/latest.pdf` (with retries for Windows locks). A failed compile never replaces `latest.pdf`, which is how "keep the last good PDF" works.
 - **latexmk flags:** `-norc -<engine> -no-shell-escape -interaction=nonstopmode -file-line-error -outdir=... [-g] main`. `-norc` and `-no-shell-escape` are deliberate safety choices.
 - **Concurrency:** state is kept per project and per event loop, with an `asyncio.Lock`. A **new compile supersedes** any running or queued one for that project ("latest wins"). latexmk runs in its own process group or session, and cancel/timeout kills the **whole tree**: SIGTERM, a 2 s grace period, then SIGKILL (`taskkill /T /F` on Windows).
-- **Diagnostics:** `parse_compile_diagnostics` reads the TeX `.log` and falls back to latexmk stdout. It handles `file:line: msg`, `! msg` with `l.N` context, LaTeX/package warnings and over/underfull boxes, and deduplicates the results.
+- **Diagnostics:** `parse_compile_diagnostics` reads the TeX `.log` and falls back to latexmk stdout. It handles `file:line: msg`, `! msg` with `l.N` context, LaTeX/package warnings and over/underfull boxes, and deduplicates the results. Warnings come only from the final log, because the stdout also holds warnings that later passes resolved.
 - **Errors:** user-facing error text is plain and non-technical, raised as `HTTPException(detail=...)`. A global handler turns anything else into a generic 500.
 - **AI auth modes:**
   - In `auto`, ChatGPT and Gemini use the subscription CLI if it is installed and signed in. Otherwise they fall back to an API key. OpenRouter is API-only.
@@ -138,11 +144,22 @@ Dockerfile, docker-compose.yml
 - **AI panel:** pick a provider, model and prompt template, plus sign-in and settings. Each message is sent **on its own**, with no conversation history going to the backend. The context sent is the current document plus diagnostics (`buildContext`). Replies can be inserted into the editor (`onInsertText`).
 - **Layout:** `react-resizable-panels`. Layout and theme persist in `localStorage`. Narrow screens use a pane switcher.
 - **Offline-safe:** Monaco, pdf.js, fonts and dictionaries are all bundled. Don't add CDN dependencies.
-- **Binary files:** the UI recognises binary file types (`isBinaryPath`) and doesn't open them as text. **There is no upload endpoint**, so images and other binaries can't be added from the UI.
+- **Binary files:** the UI recognises binary file types (`isBinaryPath`) and doesn't open them as text. Images can be uploaded from the figure forms (into `figures/`); other binaries can't be added from the UI.
+
+### Element sidebar
+- **Use:** the Insert button, Ctrl/Cmd+I or `/` on an empty line opens the picker. When the cursor is in a known element, the sidebar shows its form, and changes rewrite the source as the user types.
+- **The source is the only state.** There are no marker comments. Each definition in `definitions.ts` has `build(values)` and `parse(block)`.
+- **Never lose the user's LaTeX:** a form opens only if `build(parse(block))` gives back the same canonical source (`readElement`). Otherwise the sidebar says to edit the source. Keep this check when adding elements.
+- **Escaping:** prose fields go through `escapeText`, formulas through `safeMath`, keys and paths through `safeKey`/`safePath`. Output must always have balanced braces.
+- **Placing:** `planInsert` avoids splitting paragraphs and never lands inside a table, formula or listing. With the cursor outside the body, it uses the end of the text.
+- **Packages:** `needs()` lists what an element requires. `planPreamble` adds only what is missing, to the open file or, for a chapter file, to the main file on disk. Use only packages in the bundled TeX Live (scheme medium).
+- **New source** writes the `.bib` entry, cites it at the cursor and adds a bibliography if there is none.
+- **To add an element:** write an `ElementDef`, add it to `ELEMENTS`, give it an icon in `ElementSidebar.tsx`, and add variants to `VARIANTS` in the tests.
 
 ## 6. Known gaps and issues (good next tasks)
 
-- **No file upload** for images, `.bib` or binaries, and no rename/move endpoint.
+- **Elements:** merged table cells, partial rules (`\cmidrule`), `longtable` and comments inside an element can only be edited in the source. Renaming a label doesn't update references to it.
+- **Files:** no upload except images, and no rename/move endpoint.
 - **AI chat:**
   - no conversation memory
   - no streaming replies
@@ -154,19 +171,21 @@ Dockerfile, docker-compose.yml
   - It doesn't pass `AI_AUTH_MODE`.
   - It binds 0.0.0.0, and the API has **no authentication** (CORS only allows localhost, but anyone who can reach the port can use it).
 - **Tests:**
-  - no frontend tests and no linter config
+  - frontend tests cover `elements/` only; no component tests and no linter config
   - backend tests use `unittest`; pytest isn't installed in the venv
-- **Code shape:** `App.tsx` is large (~1170 lines) and could be split into hooks (compile, save, project). `client.ts` types are kept in sync with `models.py` by hand, so update both.
-- **Working tree:** `projects/hello-world/main.tex` has an uncommitted user edit (author changed, "hallo" test text). Treat it as the user's, and don't commit or revert it unless asked.
+- **Code shape:** `App.tsx` is large (~1330 lines) and could be split into hooks (compile, save, project). `client.ts` types are kept in sync with `models.py` by hand, so update both.
 
 ## 7. How to verify changes
 
 ```bash
-# Backend tests (real latexmk from the bundled TeX in dist-offline; ~20 s, 26 tests, all passing as of 2026-12-20)
+# Backend tests (real latexmk from the bundled TeX in dist-offline; ~20 s, 28 tests, all passing as of 2026-12-22)
 PYTHONPATH=backend backend/.venv/bin/python -m unittest discover -s backend/tests -v
 
+# Element tests (Node's own runner, needs Node 22.18+; typesets every element when dist-offline is present; ~40 s)
+cd frontend && npm test
+
 # Frontend type check / build
-cd frontend && npx tsc --noEmit        # passes as of 2026-12-20
+cd frontend && npx tsc --noEmit        # passes as of 2026-12-22
 cd frontend && npm run build           # tsc + vite build → frontend/dist (served by FastAPI)
 
 # Toolchain sanity

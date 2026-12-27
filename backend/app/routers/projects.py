@@ -1,10 +1,11 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request
 
 from app.models import (
     CreateFile,
     CreateProject,
     FileContent,
     FileWrite,
+    ImageStored,
     ProjectInfo,
     ProjectSettings,
 )
@@ -69,6 +70,17 @@ def put_file(name: str, file_path: str, body: FileWrite) -> dict[str, str]:
 def create_file(name: str, body: CreateFile) -> dict[str, str]:
     project_service.create_path(name, body.path, body.content, body.is_directory)
     return {"status": "created"}
+
+
+@router.put("/{name}/images/{file_path:path}")
+async def put_image(name: str, file_path: str, request: Request) -> ImageStored:
+    """Store the raw request body as an image; an existing name gets a number added."""
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > project_service.MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="That image is larger than 50 MB.")
+    return ImageStored(path=project_service.store_image(name, file_path, bytes(data)))
 
 
 @router.delete("/{name}/files/{file_path:path}")

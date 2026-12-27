@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 _TMP = tempfile.mkdtemp(prefix="latexeditor-tests-")
 os.environ["PROJECTS_ROOT"] = _TMP
@@ -153,6 +154,21 @@ class HealthAndProjectsTests(BaseCase):
         self.assertIn(r.status_code, (400, 404))
         self.assertFalse((Path(_TMP) / "escape.tex").exists())
 
+    def test_image_upload(self) -> None:
+        self.client.post("/api/projects", json={"name": "images"})
+        url = "/api/projects/images/images"
+        self.assertEqual(self.client.put(f"{url}/figures/a.png", content=b"one").json(), {"path": "figures/a.png"})
+        self.assertEqual(self.client.put(f"{url}/figures/a.png", content=b"two").json(), {"path": "figures/a-2.png"})
+        base = Path(_TMP) / "images" / "figures"
+        self.assertEqual((base / "a.png").read_bytes(), b"one")
+        self.assertEqual((base / "a-2.png").read_bytes(), b"two")
+        for bad in ("a.tex", "a.svg", "%2e%2e/%2e%2e/a.png"):
+            self.assertEqual(self.client.put(f"{url}/{bad}", content=b"x").status_code, 400, bad)
+        self.assertEqual(self.client.put(f"{url}/empty.png", content=b"").status_code, 400)
+        self.assertEqual(self.client.put("/api/projects/nope/images/a.png", content=b"x").status_code, 404)
+        with mock.patch.object(project_service, "MAX_IMAGE_BYTES", 2):
+            self.assertEqual(self.client.put(f"{url}/big.png", content=b"xxx").status_code, 413)
+
     def test_symlink_escape_rejected(self) -> None:
         base = self.make_project("symlinked")
         outside = Path(_TMP) / "symlinked-outside"
@@ -291,6 +307,15 @@ class CompileTests(BaseCase):
         body = self.client.post("/api/projects/defaults/compile").json()
         self.assertTrue(body["ok"], body["log"][-2000:])
         self.assertTrue((base / ".latexeditor-build" / "xelatex" / "main.pdf").is_file())
+
+    def test_warnings_resolved_by_a_later_pass_are_dropped(self) -> None:
+        self.make_project(
+            "resolved",
+            "\\documentclass{article}\n\\begin{document}\n\\section{A}\\label{a}\nSee \\ref{a}.\n\\end{document}\n",
+        )
+        body = self.client.post("/api/projects/resolved/compile", json={}).json()
+        self.assertTrue(body["ok"], body["log"])
+        self.assertEqual(body["diagnostics"], [])
 
     def test_error_keeps_last_good_pdf_and_reports_diagnostics(self) -> None:
         self.make_project("keepgood")

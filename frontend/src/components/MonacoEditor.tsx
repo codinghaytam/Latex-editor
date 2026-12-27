@@ -2,6 +2,8 @@ import Editor, { type BeforeMount, type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import { useEffect, useRef, useState } from "react";
 import type { SpellLang } from "../api/client";
+import type { TextEdit } from "../elements/document";
+import type { Span } from "../elements/latex";
 import { registerLatexLanguage } from "../editor/latexLanguage";
 import { detectMonacoLanguage, registerLatexThemes, type EditorThemeId } from "../editor/latexThemes";
 import { applySpellMarkers, isProseFile } from "../hooks/spellcheck";
@@ -30,6 +32,56 @@ export interface MonacoEditorProps {
   jumpTo?: JumpTarget | null; // optional
   onSaveShortcut?: () => void; // optional
   insertRequest?: { text: string; nonce: number } | null; // optional
+  onHandle?: (handle: EditorHandle | null) => void;
+  onInsertShortcut?: () => void;
+}
+
+function createHandle(ed: editor.IStandaloneCodeEditor, monaco: MonacoApi): EditorHandle {
+  const range = (span: Span) => {
+    const model = ed.getModel()!;
+    return monaco.Range.fromPositions(model.getPositionAt(span.start), model.getPositionAt(span.end));
+  };
+  return {
+    text: () => ed.getModel()?.getValue() ?? "",
+    selection: () => {
+      const model = ed.getModel();
+      const sel = ed.getSelection();
+      if (!model || !sel) return { start: 0, end: 0 };
+      return { start: model.getOffsetAt(sel.getStartPosition()), end: model.getOffsetAt(sel.getEndPosition()) };
+    },
+    apply: (edits, newUndoStep) => {
+      if (!ed.getModel()) return;
+      if (newUndoStep) ed.pushUndoStop();
+      ed.executeEdits("elements", edits.map((e) => ({ range: range(e), text: e.text, forceMoveMarkers: true })));
+    },
+    moveTo: (offset, reveal) => {
+      const position = ed.getModel()?.getPositionAt(offset);
+      if (!position) return;
+      ed.setPosition(position);
+      if (reveal) ed.revealPositionInCenterIfOutsideViewport(position);
+    },
+    focus: () => ed.focus(),
+    subscribe: (listener) => {
+      const subs = [
+        ed.onDidChangeCursorSelection(listener),
+        ed.onDidChangeModelContent(listener),
+        ed.onDidChangeModel(listener),
+      ];
+      return () => subs.forEach((x) => x.dispose());
+    },
+  };
+}
+
+/** Direct access to the open document for the element sidebar. Offsets index into `text()`. */
+export interface EditorHandle {
+  text(): string;
+  selection(): Span;
+  /** Apply edits together; `newUndoStep` separates them from the previous change. */
+  apply(edits: TextEdit[], newUndoStep: boolean): void;
+  moveTo(offset: number, reveal: boolean): void;
+  focus(): void;
+  /** Called after every cursor move, edit or file switch. */
+  subscribe(listener: () => void): () => void;
 }
 
 type MonacoApi = typeof import("monaco-editor");
@@ -59,6 +111,8 @@ export function MonacoEditor({
   jumpTo = null,
   onSaveShortcut,
   insertRequest = null,
+  onHandle,
+  onInsertShortcut,
 }: MonacoEditorProps) {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<MonacoApi | null>(null);
@@ -69,6 +123,11 @@ export function MonacoEditor({
   const [mounted, setMounted] = useState(false);
 
   onSaveShortcutRef.current = onSaveShortcut;
+  const onHandleRef = useRef(onHandle);
+  onHandleRef.current = onHandle;
+  const onInsertShortcutRef = useRef(onInsertShortcut);
+  onInsertShortcutRef.current = onInsertShortcut;
+  useEffect(() => () => onHandleRef.current?.(null), []);
 
   const language = detectMonacoLanguage(path);
   const isTexLike = language === "latex" || language === "bibtex";
@@ -85,6 +144,10 @@ export function MonacoEditor({
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
       onSaveShortcutRef.current?.();
     });
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyI, () => {
+      onInsertShortcutRef.current?.();
+    });
+    onHandleRef.current?.(createHandle(ed, monaco));
     setMounted(true);
   };
 

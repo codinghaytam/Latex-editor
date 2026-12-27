@@ -78,6 +78,7 @@ Without a CLI login or API key, the editor and compile still work; AI chat shows
 
 - Monaco editor, file tree, PDF.js preview, compile log
 - Engines: `pdflatex` / `xelatex` / `lualatex` via `latexmk`
+- **Insert menu** for the common parts of a paper: title, abstract, sections, lists, tables, figures, charts, equations, theorems, code, algorithms, citations, bibliography. Open it with **Insert**, `Ctrl+I`, or by typing `/` on an empty line. Put the cursor in an existing element to change it from the same sidebar
 - Autocompile (debounced), English/French spell markers
 - AI panel: ChatGPT, Gemini, and OpenRouter, with model selection in the interface and per-provider prompt suites under `prompts/`
 

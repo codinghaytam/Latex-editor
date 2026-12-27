@@ -651,7 +651,10 @@ def _collect_diagnostics(tex_log: Path, output_lines: list[str], main_rel: str) 
             log_lines = tex_log.read_text(encoding="utf-8", errors="replace").splitlines()
             diags.extend(parse_compile_diagnostics(log_lines, main_rel))
     if not any(d.severity == "error" for d in diags):
-        diags.extend(parse_compile_diagnostics(output_lines, main_rel))
+        # The output covers every pass. Once there is a final log, warnings that only
+        # appear in earlier passes (such as undefined citations) have been resolved.
+        from_output = parse_compile_diagnostics(output_lines, main_rel)
+        diags.extend(d for d in from_output if d.severity == "error" or not tex_log.is_file())
     seen: set[tuple[str, int, str, str]] = set()
     unique: list[CompileDiagnostic] = []
     for d in diags:

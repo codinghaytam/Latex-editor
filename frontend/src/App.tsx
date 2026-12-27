@@ -6,14 +6,16 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Pencil,
   SlidersHorizontal,
   Sparkles,
   Square,
+  SquarePlus,
   Trash2,
   X,
 } from "lucide-react";
 import { Outline } from "./components/Outline";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import {
   apiClient,
@@ -26,10 +28,14 @@ import {
   type SpellLang,
 } from "./api/client";
 import { FileTree } from "./components/FileTree";
-import { MonacoEditor } from "./components/MonacoEditor";
+import { ElementSidebar } from "./components/ElementSidebar";
+import { MonacoEditor, type EditorHandle } from "./components/MonacoEditor";
 import { PreviewStack } from "./components/PreviewStack";
 import { AiPanel } from "./components/AiPanel";
+import { isBib, isTex, readProject } from "./elements/document";
+import { onSlashPick } from "./elements/slash";
 import { useDebouncedCallback } from "./hooks/useDebouncedCallback";
+import { useElementAtCursor } from "./hooks/useElementAtCursor";
 import { EDITOR_THEMES, type EditorThemeId } from "./editor/latexThemes";
 
 const DEFAULT_COMPILE_DEBOUNCE_MS = 1500;
@@ -76,6 +82,16 @@ const BINARY_EXTENSIONS = new Set([
   "xlsx",
   "pptx",
 ]);
+
+/** Formats every supported engine can include. */
+const IMAGE_FILE = /\.(?:png|jpe?g|pdf|eps)$/i;
+/** Files that may hold labels, sources or package loads. */
+const SOURCE_FILE = /\.(?:tex|ltx|bib|sty|cls)$/i;
+const MAX_SOURCE_FILES = 80;
+
+function listFiles(nodes: FileNode[]): string[] {
+  return nodes.flatMap((n) => (n.type === "directory" ? listFiles(n.children ?? []) : [n.path]));
+}
 
 type SaveState = "saved" | "saving" | "unsaved" | "error";
 type StatusKind = "ok" | "error" | "";
@@ -852,6 +868,98 @@ export default function App() {
 
   const [assistant, setAssistant] = useState(false);
   const [pane, setPane] = useState("editor");
+
+  // -------------------------------------------------------------- elements
+
+  const [inserting, setInserting] = useState(false);
+  const [editorHandle, setEditorHandle] = useState<EditorHandle | null>(null);
+  const [elementRequest, setElementRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const [otherTexts, setOtherTexts] = useState<Record<string, string>>({});
+  const canInsert = Boolean(activeFile) && !activeIsBinary && (isTex(activeFile) || isBib(activeFile));
+  const { found, tick } = useElementAtCursor(editorHandle, activeFile);
+
+  /** Open the sidebar, on a given element or on the list. */
+  const openElements = (id: string) => {
+    if (!canInsert) return;
+    setAssistant(false);
+    setInserting(true);
+    setPane("insert");
+    setElementRequest((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }));
+  };
+  const closeElements = () => {
+    setInserting(false);
+    setPane((p) => (p === "insert" ? "editor" : p));
+  };
+  onSlashPick(openElements);
+
+  const files = useMemo(() => listFiles(tree), [tree]);
+  // The tree is rebuilt after every compile; only reload sources when it could matter.
+  useEffect(() => {
+    if (!inserting || !project) return;
+    let stale = false;
+    const paths = files.filter((p) => SOURCE_FILE.test(p) && p !== activeFile).slice(0, MAX_SOURCE_FILES);
+    void Promise.all(
+      paths.map((p) =>
+        apiClient.getFile(project, p).then(
+          (f) => [p, f.content] as const,
+          () => null,
+        ),
+      ),
+    ).then((loaded) => {
+      if (!stale) setOtherTexts(Object.fromEntries(loaded.filter((x) => x !== null)));
+    });
+    return () => {
+      stale = true;
+    };
+  }, [inserting, project, files, activeFile]);
+
+  const elementContext = useMemo(() => {
+    const output = (settings?.main_file ?? "").replace(/\.\w+$/, ".pdf");
+    return readProject(
+      inserting ? { ...otherTexts, [activeFile]: content } : {},
+      files.filter((p) => IMAGE_FILE.test(p) && p !== output),
+      files.filter(isBib),
+      settings?.spell_lang ?? "en",
+    );
+  }, [inserting, otherTexts, activeFile, content, files, settings?.main_file, settings?.spell_lang]);
+
+  const readProjectFile = async (path: string): Promise<string | null> => {
+    try {
+      return (await apiClient.getFile(projectRef.current, path)).content;
+    } catch {
+      return null;
+    }
+  };
+  const writeProjectFile = async (path: string, text: string): Promise<boolean> => {
+    const name = projectRef.current;
+    // The open file is only ever changed through the editor.
+    if (!name || path === activeFileRef.current) return false;
+    try {
+      await apiClient.saveFile(name, path, text);
+      if (projectRef.current === name) setOtherTexts((prev) => ({ ...prev, [path]: text }));
+      void refreshTree(name);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const uploadImage = async (file: File): Promise<string | null> => {
+    const name = projectRef.current;
+    const safe = file.name
+      .normalize("NFD")
+      .replace(/\p{M}+/gu, "")
+      .replace(/[^A-Za-z0-9._-]+/g, "-")
+      .replace(/^[-.]+/, "");
+    try {
+      const { path } = await apiClient.uploadImage(name, `figures/${safe || "image.png"}`, file);
+      await refreshTree(name);
+      setStatusMsg(`Added ${path}`, "ok");
+      return path;
+    } catch (e) {
+      setStatusMsg(errorText(e, "Could not add the image."), "error");
+      return null;
+    }
+  };
   const menu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const closeMenu = (event: PointerEvent) => {
@@ -871,7 +979,7 @@ export default function App() {
   }, []);
 
   return (
-    <div className="app" data-pane={pane}>
+    <div className="app" data-pane={pane} data-inserting={inserting && canInsert}>
       <header className="toolbar">
         <img src="/bird.svg" className="brand" alt="LatexEditor" />
         <div className="project-picker">
@@ -967,7 +1075,10 @@ export default function App() {
           className="tool assistant-trigger"
           aria-pressed={assistant}
           aria-label="AI assistant"
-          onClick={() => setAssistant(!assistant)}
+          onClick={() => {
+            closeElements();
+            setAssistant(!assistant);
+          }}
         >
           <Sparkles />
           <span>Assistant</span>
@@ -997,8 +1108,13 @@ export default function App() {
         </button>
       </header>
       <nav className="pane-switch" aria-label="Workspace panes">
-        {Object.entries({ files: "Files", editor: "Source", right: "PDF" }).map(([id, name]) => (
-          <button key={id} aria-pressed={pane === id} onClick={() => setPane(id)}>
+        {Object.entries({ files: "Files", editor: "Source", insert: "Insert", right: "PDF" }).map(([id, name]) => (
+          <button
+            key={id}
+            aria-pressed={pane === id}
+            disabled={id === "insert" && !canInsert}
+            onClick={() => (id !== "insert" ? setPane(id) : inserting ? setPane(id) : openElements(""))}
+          >
             {name}
           </button>
         ))}
@@ -1076,6 +1192,29 @@ export default function App() {
                   <CodeXml />
                   {activeFile || "Editor"}
                 </span>
+                {canInsert && (
+                  <div className="element-actions">
+                    {found?.values && !inserting && (
+                      <button className="tool" onClick={() => {
+                        setAssistant(false);
+                        setInserting(true);
+                        setPane("insert");
+                      }}>
+                        <Pencil />
+                        Edit {found.def.name.toLowerCase()}
+                      </button>
+                    )}
+                    <button
+                      className="tool insert-trigger"
+                      aria-pressed={inserting}
+                      title="Insert a table, figure, equation… (Ctrl+I, or type / on an empty line)"
+                      onClick={() => (inserting ? closeElements() : openElements(""))}
+                    >
+                      <SquarePlus />
+                      Insert
+                    </button>
+                  </div>
+                )}
                 {activeFile && !activeIsBinary ? (
                   <span className={`save-indicator ${saveClass}`}>
                     {saveClass === "saved" && <Check />}
@@ -1095,6 +1234,8 @@ export default function App() {
                     jumpTo={jumpTo}
                     onSaveShortcut={triggerSaveAndCompile}
                     insertRequest={insertRequest}
+                    onHandle={setEditorHandle}
+                    onInsertShortcut={() => openElements("")}
                   />
                 ) : activeIsBinary ? (
                   <div className="empty-state binary-notice">
@@ -1127,6 +1268,24 @@ export default function App() {
               />
             </Panel>
           </Group>
+          {inserting && canInsert && (
+            <ElementSidebar
+              key={project}
+              editor={editorHandle}
+              path={activeFile}
+              mainFile={settings?.main_file ?? ""}
+              found={found}
+              tick={tick}
+              context={elementContext}
+              texts={otherTexts}
+              request={elementRequest}
+              readFile={readProjectFile}
+              writeFile={writeProjectFile}
+              uploadImage={uploadImage}
+              notify={setStatusMsg}
+              onClose={closeElements}
+            />
+          )}
         </div>
       )}
       <aside className="assistant-drawer" hidden={!assistant} aria-label="AI assistant">

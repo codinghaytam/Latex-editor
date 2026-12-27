@@ -33,6 +33,10 @@ class FileWrite(BaseModel):
     content: str
 
 
+class ImageStored(BaseModel):
+    path: str
+
+
 class CreateProject(BaseModel):
     name: str
     main_file: str = "main.tex"

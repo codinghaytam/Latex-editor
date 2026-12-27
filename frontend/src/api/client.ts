@@ -141,6 +141,13 @@ export const apiClient = {
         is_directory: opts?.isDirectory ?? false,
       }),
     }),
+  /** Returns the path actually used: an existing name gets a number added. */
+  uploadImage: (name: string, path: string, file: Blob) =>
+    api<{ path: string }>(`${projectUrl(name)}/images/${path.split("/").map(encodeURIComponent).join("/")}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    }),
   deleteFile: (name: string, path: string) =>
     api<{ status: string }>(fileUrl(name, path), { method: "DELETE" }),
   cancelCompile: (name: string) =>

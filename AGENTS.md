@@ -16,7 +16,7 @@ Product priorities from `PRODUCT.md`:
 - **the last good PDF stays visible while the user fixes errors**
 
 Design rules from `DESIGN.md`:
-- the gold bird logo (`frontend/public/bird.svg`) appears with no wordmark
+- the blue jay logo (`frontend/public/bird.svg`), in brass with a transparent collar, eye and wing line, appears with no wordmark
 - palette: ink `#151e2b` for source, navy `#101823` for navigation, slate `#344354` for the PDF surface, mist `#e3ebf5` for text, brass `#ffd074` for the primary action and active state
 - fonts: IBM Plex Sans and IBM Plex Mono, both bundled locally
 - file list, source tab and PDF controls share one row

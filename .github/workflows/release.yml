@@ -51,7 +51,7 @@ jobs:
 
       - name: Restore LaTeX
         id: tex
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: dist-offline/latexeditor-offline/runtime/tex
           key: tex-medium-linux-windows-${{ hashFiles('scripts/build-offline-bundle.sh') }}
@@ -60,6 +60,13 @@ jobs:
         run: |
           ./scripts/build-offline-bundle.sh --targets linux-x86_64,windows-x86_64 \
             ${{ steps.tex.outputs.cache-hit == 'true' && '--skip-tex' || '' }}
+
+      # Saved right away, so that a later failure does not mean downloading it again.
+      - uses: actions/cache/save@v4
+        if: steps.tex.outputs.cache-hit != 'true'
+        with:
+          path: dist-offline/latexeditor-offline/runtime/tex
+          key: ${{ steps.tex.outputs.cache-primary-key }}
 
       - name: Run the tests
         run: |

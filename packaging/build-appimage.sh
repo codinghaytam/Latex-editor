@@ -44,7 +44,7 @@ apt-get -o Acquire::Retries=5 update -qq
 apt-get -o Acquire::Retries=5 download -qq libnss3 libnspr4 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
   libxcb-render-util0 libxcb-util1 libxcb-xinerama0 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0 \
   libxkbfile1 libxcomposite1 libxdamage1 libxtst6 libxrandr2 \
-  libatomic1 libxcb-render0 libxcb-shape0 libwayland-cursor0 libwayland-egl1
+  libatomic1 libxfixes3 libxcb-render0 libxcb-shape0 libwayland-cursor0 libwayland-egl1
 for deb in ./*.deb; do dpkg-deb -x "$deb" root; done
 mkdir out
 find root -name '*.so*' ! -type l ! -name '*.chk' | while read -r file; do

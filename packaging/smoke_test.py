@@ -114,7 +114,8 @@ def main() -> None:
         # The same as clicking the window's close button. LatexEditor.exe itself has already ended.
         subprocess.run(["taskkill", "/IM", "pythonw.exe"], check=True)
     else:
-        app.terminate()
+        # Not the AppImage's own process, which may only be waiting for the app inside it.
+        subprocess.run(["pkill", "-TERM", "-f", "[-]m app.launcher"], check=True)
     wait_until(is_down, "closing the app", 30)
     if sys.platform != "win32":
         assert app.wait(30) == 0, f"The app ended with code {app.returncode}"

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 import shiboken6
-from PySide6.QtCore import QByteArray, QSettings, QStandardPaths, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWebEngineCore import (
@@ -137,7 +137,8 @@ class Window(QMainWindow):
 
         self.setWindowTitle(APP_NAME if is_main else f"{APP_NAME} PDF")
         self.setWindowIcon(icon)
-        self.resize(1440, 900) if is_main else self.resize(900, 1000)
+        size = QSize(1440, 900) if is_main else QSize(900, 1000)
+        self.resize(size.boundedTo(self.screen().availableSize() * 0.9))
 
         self.view = QWebEngineView(self)
         self.page = Page(profile, home, self.view)

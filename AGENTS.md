@@ -193,7 +193,7 @@ Dockerfile, docker-compose.yml
   - It binds 0.0.0.0, and the API has **no authentication** (CORS only allows localhost, but anyone who can reach the port can use it).
 - **Tests:**
   - frontend tests cover `elements/` only; no component tests and no linter config
-  - the Windows and macOS installers and windows have not been run on those systems since the desktop window was added
+  - the release workflow tries the AppImage and the Windows installer; `install.ps1` and everything on macOS have not been run since the desktop window was added
   - backend tests use `unittest`; pytest isn't installed in the venv
 - **Code shape:** `App.tsx` is large (~1330 lines) and could be split into hooks (compile, save, project). `client.ts` types are kept in sync with `models.py` by hand, so update both.
 

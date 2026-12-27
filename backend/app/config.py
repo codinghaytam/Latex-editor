@@ -77,9 +77,14 @@ def _pick_platform_bin(bin_root: Path) -> Path | None:
     return None
 
 
+def main_env_file() -> Path:
+    """The settings file that the app itself writes to."""
+    custom = os.environ.get("LATEXEDITOR_ENV_FILE")
+    return Path(custom) if custom else _default_app_root() / ".env"
+
+
 def _default_env_files() -> tuple[str, ...]:
-    root_env = str(_default_app_root() / ".env")
-    return (root_env, ".env")
+    return (str(main_env_file()), ".env")
 
 
 class Settings(BaseSettings):

@@ -61,6 +61,10 @@ def build_compile_env() -> dict[str, str]:
         tlperl_bin = tex_root / "tlpkg" / "tlperl" / "bin"
         if sys.platform == "win32" and tlperl_bin.is_dir():
             extra_paths.append(str(tlperl_bin))
+        # The AppImage brings its own Perl, which latexmk is written in.
+        perl_bin = tex_root.parent / "runtime" / "perl" / "bin"
+        if perl_bin.is_dir():
+            extra_paths.append(str(perl_bin))
         existing_path = env.get("PATH", "")
         env["PATH"] = os.pathsep.join(extra_paths + ([existing_path] if existing_path else []))
         env.setdefault("TEXLIVE_INSTALL_PREFIX", str(tex_root))

@@ -74,6 +74,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.port:
         os.environ["PORT"] = str(args.port)
 
+    from app import packaged
+
+    packaged.setup()
+
     from app.config import get_settings
     from app.services.compile import build_compile_env, resolve_latexmk
 
@@ -126,5 +130,19 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _run() -> int:
+    try:
+        return main(sys.argv[1:])
+    except Exception as exc:
+        if sys.platform != "win32" or sys.stderr is not None:
+            raise
+        # Started without a console, so a message box is the only way to tell the user.
+        import ctypes
+
+        text = f"LatexEditor could not start.\n\n{exc}"
+        ctypes.windll.user32.MessageBoxW(None, text, "LatexEditor", 0x10)  # type: ignore[attr-defined]
+        return 1
+
+
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(_run())

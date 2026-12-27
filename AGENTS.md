@@ -29,6 +29,7 @@ Maturity: an MVP that has been polished and works. README calls it "Phase 0–1"
 3. live compile rewrite, editor redesign, test suite
 4. element sidebar: insert and edit tables, figures, equations, citations and so on
 5. desktop window, spellcheck in a worker, shorter autocompile wait
+6. release 0.1.0: AppImage and Windows installer, Apache 2.0 license
 
 ## 2. Repo layout
 
@@ -38,13 +39,14 @@ backend/app/
   config.py          pydantic-settings; resolves app root, projects/prompts/static dirs, bundled TeX bin
   launcher.py        `latexeditor` CLI entry: desktop window by default, or --browser / --no-browser
   desktop.py         the Qt window: server thread, single instance, save on close, downloads, links
+  packaged.py        user folders for the AppImage and Windows app; runs before config is imported
   models.py          all Pydantic request/response models (mirrored by hand in frontend/src/api/client.ts)
   routers/           projects.py, compile.py, ai.py (thin, delegate to services)
   services/
     projects.py      project/file CRUD, name + path-traversal validation, tree (hides aux files)
     compile.py       latexmk runner, cancel/supersede, process-tree kill, log parsing → diagnostics
     ai.py            ChatGPT/Gemini/OpenRouter; subscription CLIs (codex/gemini) or API keys; login flows
-backend/tests/test_app.py   30 unittest tests (real latexmk; see §7)
+backend/tests/test_app.py   32 unittest tests (real latexmk; see §7)
 frontend/src/
   App.tsx            ~1330 lines: all app state (projects, file, save, compile WS, layout, theme, panes)
   api/client.ts      typed fetch wrapper + TS mirrors of backend models
@@ -62,6 +64,8 @@ prompts/<provider>/<id>/{meta.json,system.md}   AI system prompt suites (chatgpt
 projects/            user projects (bind-mounted in Docker); sample: projects/hello-world
 scripts/             build-offline-bundle.sh, install.sh/.ps1, uninstall.sh/.ps1
 dist-offline/        built offline bundle (gitignored, ~4 GB, includes Portable TeX Live)
+packaging/           release builds: build_payload.py, build-appimage.sh, windows/, smoke_test.py, release-notes.md
+.github/workflows/release.yml   builds, tries and publishes releases
 Dockerfile, docker-compose.yml
 ```
 
@@ -89,6 +93,11 @@ Dockerfile, docker-compose.yml
 
 ### Ways to run
 - **Offline bundle (main target):** `scripts/build-offline-bundle.sh` packs prebuilt UI, python-build-standalone runtimes, offline wheels and one shared Portable TeX Live (`texmf-dist` once, per-OS `bin/`). It targets linux x86_64/aarch64, macOS arm64/x86_64 and windows x86_64. `install.sh`/`install.ps1` install it with no network and no root, or run it in place with `--portable`. The user runs `latexeditor` or the menu entry. `--targets current` builds for one system only. If Qt cannot run, the installers set up `--browser`.
+- **Releases:** a `v*` tag makes GitHub Actions build and publish an AppImage and a Windows installer. A push to `release/**` does everything except publishing.
+  - `build_payload.py` turns an offline bundle into one app folder with Python, a trimmed Qt and one platform's TeX. New Qt modules must be added to `QT_MODULES` there.
+  - A `packaged` file in the app root turns on `packaged.py`: projects in `~/LatexEditorProjects`, settings and API keys in the user's config folder, TeX caches in the cache folder. The AppImage is read-only, so never write to the app root.
+  - The AppImage includes Perl for latexmk and libraries from Debian 11. Qt's sandbox is turned off where Linux blocks user namespaces, such as Ubuntu 24.04.
+  - GitHub refuses release files over 2 GB.
 - **Docker:** TeX Live scheme-full from `texlive/texlive:latest` on python:3.12-slim. The image is huge (6–8 GB+).
 - **Dev:** run `uvicorn app.main:app --reload` from `backend/` with `PROJECTS_ROOT`, `PROMPTS_ROOT` and `STATIC_ROOT` set, plus `npm run dev` in `frontend/`. Vite listens on 5173 and proxies `/api` (including WS) to :8000.
 
@@ -135,7 +144,7 @@ Dockerfile, docker-compose.yml
   - **Gemini subscription** runs `gemini --approval-mode plan -o text -p ...`.
   - The prompt goes in on stdin, prefixed with "don't run shell commands or modify files".
   - Login flows start the CLI's login, scrape the URL and device code from its output, and the UI polls `/status`.
-  - `PUT /ai/config` **writes API keys into `<app root>/.env`** (chmod 600) and updates `os.environ`.
+  - `PUT /ai/config` **writes API keys into `main_env_file()`**, which is `<app root>/.env` unless packaged, (chmod 600) and updates `os.environ`.
 - **Model lists** are hard-coded in `services/ai.py`, in `SUBSCRIPTION_MODEL_OPTIONS` and `API_MODEL_OPTIONS`. Some IDs will go stale.
 
 ## 5. Frontend behaviour
@@ -191,7 +200,7 @@ Dockerfile, docker-compose.yml
 ## 7. How to verify changes
 
 ```bash
-# Backend tests (real latexmk from the bundled TeX in dist-offline; ~15 s, 30 tests, all passing as of 2026-12-27)
+# Backend tests (real latexmk from the bundled TeX in dist-offline; ~15 s, 32 tests, all passing as of 2026-12-27)
 PYTHONPATH=backend backend/.venv/bin/python -m unittest discover -s backend/tests -v
 
 # Element tests (Node's own runner, needs Node 22.18+; typesets every element when dist-offline is present; ~40 s)

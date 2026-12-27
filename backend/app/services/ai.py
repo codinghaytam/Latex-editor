@@ -14,7 +14,7 @@ from typing import Literal
 import httpx
 from fastapi import HTTPException
 
-from app.config import NO_CONSOLE, _default_app_root, get_settings
+from app.config import NO_CONSOLE, get_settings, main_env_file
 from app.models import (
     AiAuthFlowStatus,
     AiChatRequest,
@@ -620,7 +620,8 @@ def update_ai_config(body: AiConfigUpdate) -> AiConfigInfo:
         updates["OPENROUTER_API_KEY"] = body.openrouter_api_key.strip()
 
     if updates:
-        env_path = _default_app_root() / ".env"
+        env_path = main_env_file()
+        env_path.parent.mkdir(parents=True, exist_ok=True)
         _upsert_env_file(env_path, updates)
         for key, val in updates.items():
             os.environ[key] = val

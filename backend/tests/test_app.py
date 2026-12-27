@@ -29,6 +29,7 @@ from app.config import get_settings  # noqa: E402
 
 get_settings.cache_clear()
 
+from app import packaged  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services import projects as project_service  # noqa: E402
 from app.services.compile import parse_compile_diagnostics  # noqa: E402
@@ -464,6 +465,36 @@ class WebSocketTests(BaseCase):
         with self.client.websocket_connect("/api/projects/wsquick/compile/ws") as ws:
             ws.close()
         self.assertEqual(self.client.get("/api/health").status_code, 200)
+
+
+class PackagedTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = self.tmp / "home"
+        self.root = self.tmp / "app"
+        (self.root / "projects-template" / "hello-world").mkdir(parents=True)
+        self.enterContext(mock.patch.object(packaged, "ROOT", self.root))
+        self.enterContext(mock.patch.object(Path, "home", return_value=self.home))
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True))
+
+    def test_does_nothing_outside_a_packaged_app(self) -> None:
+        before = dict(os.environ)
+        packaged.setup()
+        self.assertEqual(dict(os.environ), before)
+
+    def test_keeps_user_files_out_of_the_app_folder(self) -> None:
+        (self.root / "packaged").touch()
+        packaged.setup()
+        self.assertTrue((self.home / "LatexEditorProjects" / "hello-world").is_dir())
+        for name in ("PROJECTS_ROOT", "LATEXEDITOR_ENV_FILE", "TEXMFVAR", "TEXMFCONFIG"):
+            self.assertTrue(Path(os.environ[name]).is_relative_to(self.home), name)
+
+        # A sample project that the user deleted must not come back.
+        shutil.rmtree(self.home / "LatexEditorProjects" / "hello-world")
+        packaged.setup()
+        del os.environ["PROJECTS_ROOT"]
+        packaged.setup()
+        self.assertFalse((self.home / "LatexEditorProjects" / "hello-world").exists())
 
 
 class LauncherTests(unittest.TestCase):

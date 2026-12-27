@@ -2,6 +2,15 @@
 
 Local, single-user LaTeX editor that runs in its own desktop window. No web browser is needed. Run it either via the **Docker-free offline cross-OS bundle** (Linux, macOS, Windows — zero downloads on the target machine) or via **Docker**, which uses your browser.
 
+## Download
+
+Get the latest version from the [releases page](https://github.com/codinghaytam/Latex-editor/releases). LaTeX is included.
+
+- **Linux:** the `.AppImage` file. Make it executable (`chmod +x`), then open it.
+- **Windows 10 and 11:** the `-setup.exe` installer.
+
+The options below are for building it yourself or running it in other ways.
+
 ## Option 1 — Offline Cross-OS Bundle (No Docker, Zero Downloads on Target)
 
 Build one transferable bundle containing the pre-built offline UI (with local Monaco and EN/FR dictionaries), standalone Python runtimes, offline Python wheels, and a shared Portable TeX Live tree (`texmf-dist` stored once with per-OS `bin/`):
@@ -114,6 +123,12 @@ cd frontend && npm install && npm run dev
 
 Prefer Docker for compile — host does not need TeX.
 
+## Making a release
+
+1. Set the version in `frontend/package.json` and `backend/app/main.py`, and update `packaging/release-notes.md`.
+2. Push to a `release/...` branch. GitHub builds the AppImage and the Windows installer and tries both, without publishing.
+3. Push a tag such as `v0.1.0`. GitHub does the same and publishes the release.
+
 ## Layout
 
 ```
@@ -121,5 +136,10 @@ Dockerfile / docker-compose.yml
 backend/          FastAPI (projects, compile, AI)
 frontend/         React + Vite + Monaco
 projects/         Bind-mounted user projects
+packaging/        AppImage, Windows installer and their test
 prompts/          chatgpt/, gemini/, and openrouter/ system prompt suites
 ```
+
+## License
+
+LatexEditor is licensed under the [Apache License 2.0](LICENSE). The ready-made downloads also contain Qt, TeX Live and other software under their own licenses. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

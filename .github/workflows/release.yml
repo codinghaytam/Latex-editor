@@ -1,0 +1,204 @@
+name: Release
+
+# A tag such as v0.1.0 builds, tests and publishes a release.
+# A push to a release/ branch does the same without publishing.
+on:
+  push:
+    tags: ["v*"]
+    branches: ["release/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Read the version
+        id: version
+        run: |
+          version="$(node -p 'require("./frontend/package.json").version')"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match version $version in frontend/package.json" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq patchelf xvfb imagemagick libegl1 libgl1 libxcb-cursor0 libxkbcommon-x11-0 \
+            libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libxkbfile1 libasound2t64
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          cd frontend && npm ci
+
+      - name: Restore LaTeX
+        id: tex
+        uses: actions/cache@v4
+        with:
+          path: dist-offline/latexeditor-offline/runtime/tex
+          key: tex-medium-linux-windows-${{ hashFiles('scripts/build-offline-bundle.sh') }}
+
+      - name: Build the offline bundle
+        run: |
+          ./scripts/build-offline-bundle.sh --targets linux-x86_64,windows-x86_64 \
+            ${{ steps.tex.outputs.cache-hit == 'true' && '--skip-tex' || '' }}
+
+      - name: Run the tests
+        run: |
+          (cd frontend && npm test)
+          python -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -r backend/requirements-desktop.txt
+          export QTWEBENGINE_DISABLE_SANDBOX=1
+          PYTHONPATH=backend /tmp/venv/bin/python -m unittest discover -s backend/tests
+
+      - name: Build the app folders
+        run: |
+          mkdir dist-release
+          python packaging/build_payload.py dist-offline/latexeditor-offline linux-x86_64 dist-release/linux
+          python packaging/build_payload.py dist-offline/latexeditor-offline windows-x86_64 dist-release/windows
+          tar -C dist-release/windows -cf dist-release/windows.tar .
+          rm -rf dist-release/windows
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-payload
+          path: dist-release/windows.tar
+          compression-level: 3
+          retention-days: 3
+
+      - name: Build the AppImage
+        run: |
+          rm dist-release/windows.tar
+          packaging/build-appimage.sh dist-release/linux \
+            "dist-release/LatexEditor-${{ steps.version.outputs.version }}-x86_64.AppImage"
+
+      - name: Try the AppImage
+        run: |
+          app="$(realpath dist-release/*.AppImage)"
+          export HOME=/tmp/fresh-home; mkdir "$HOME"
+          export APPIMAGE_EXTRACT_AND_RUN=1 SMOKE_SHOW_SECONDS=20
+          "$app" --check
+          xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
+            (sleep 45; import -window root /tmp/linux.png) &
+            python packaging/smoke_test.py "$0"; code=$?; wait; exit $code' "$app"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-screenshot
+          path: /tmp/linux.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist-release/*.AppImage
+          compression-level: 0
+          retention-days: 7
+
+  windows:
+    needs: linux
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.linux.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-payload
+          path: D:\dl
+
+      - name: Build the installer
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory D:\p, D:\out | Out-Null
+          & "$env:WINDIR\System32\tar.exe" -xf D:\dl\windows.tar -C D:\p
+          Remove-Item D:\dl\windows.tar
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 `
+            /win32icon:packaging\windows\icon.ico /reference:System.Windows.Forms.dll `
+            /out:D:\p\LatexEditor.exe packaging\windows\LatexEditor.cs
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --yes --no-progress }
+          & $iscc /Qp "/DVersion=$env:VERSION" /DPayload=D:\p /DOutput=D:\out packaging\windows\installer.iss
+          Get-ChildItem D:\out
+          Remove-Item -Recurse -Force D:\p
+
+      - name: Install it and try it
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dir = "$env:LOCALAPPDATA\Programs\Latex Editor Test"  # with spaces, as user names often have them
+          $setup = (Get-Item D:\out\*.exe).FullName
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/LOG=D:\install.log", "/DIR=`"$dir`""
+          if ($p.ExitCode) { Get-Content D:\install.log -Tail 40; throw "Setup ended with $($p.ExitCode)" }
+          & "$dir\runtime\python\python.exe" -I -m app.launcher --check
+
+          $env:SMOKE_SHOW_SECONDS = "20"
+          $env:SMOKE_SCREENSHOT = "D:\windows.png"
+          python packaging\smoke_test.py "$dir\LatexEditor.exe"
+
+          $p = Start-Process "$dir\unins000.exe" -Wait -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
+          Start-Sleep 5
+          if (Test-Path "$dir\tex") { throw "The uninstaller left files behind" }
+          if (-not (Test-Path "$env:USERPROFILE\LatexEditorProjects\hello-world\main.tex")) { throw "Projects were removed" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-screenshot
+          path: D:\windows.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: D:\out\*.exe
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: files
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag \
+            --title "LatexEditor ${GITHUB_REF_NAME#v}" --notes-file packaging/release-notes.md

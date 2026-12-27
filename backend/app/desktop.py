@@ -234,6 +234,11 @@ def _raise_running_window(instance: str) -> bool:
 
 
 def run(settings: Settings, port: int | None = None) -> int:
+    if sys.platform == "win32":
+        import ctypes
+
+        # Otherwise the taskbar shows the window as Python, with Python's icon.
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_NAME)  # type: ignore[attr-defined]
     app = QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName("latexeditor")  # ties the window to its menu entry and icon

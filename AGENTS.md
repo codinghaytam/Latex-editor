@@ -1,6 +1,6 @@
 # AGENTS.md: LatexEditor project context
 
-Read this before working on the repo. It describes the app as of **2026-12-22**. If something here disagrees with the code, the code is right. Update this file when you change something it describes.
+Read this before working on the repo. It describes the app as of **2026-12-27**. If something here disagrees with the code, the code is right. Update this file when you change something it describes.
 
 Related docs: `README.md` (install/run), `PRODUCT.md` (product intent), `DESIGN.md` (visual rules). Keep to all three.
 
@@ -8,7 +8,7 @@ Related docs: `README.md` (install/run), `PRODUCT.md` (product intent), `DESIGN.
 
 ## 1. What the app is
 
-A **local, single-user LaTeX web IDE**. FastAPI backend plus React/Vite/Monaco frontend. The backend serves the built UI and runs `latexmk` on projects stored as plain folders on disk. Editing and compiling work **fully offline**. AI help is optional and only runs when the user triggers it.
+A **local, single-user LaTeX editor in a desktop window**. FastAPI backend plus React/Vite/Monaco frontend, shown in a Qt window (PySide6). It can also run in a browser, and does so in Docker. The backend serves the built UI and runs `latexmk` on projects stored as plain folders on disk. Editing and compiling work **fully offline**. AI help is optional and only runs when the user triggers it.
 
 Product priorities from `PRODUCT.md`:
 - source and PDF stay readable during long sessions
@@ -28,6 +28,7 @@ Maturity: an MVP that has been polished and works. README calls it "Phase 0–1"
 2. in-app AI sign-in and settings UI
 3. live compile rewrite, editor redesign, test suite
 4. element sidebar: insert and edit tables, figures, equations, citations and so on
+5. desktop window, spellcheck in a worker, shorter autocompile wait
 
 ## 2. Repo layout
 
@@ -35,14 +36,15 @@ Maturity: an MVP that has been polished and works. README calls it "Phase 0–1"
 backend/app/
   main.py            FastAPI app, CORS (localhost only), /api/health, SPA fallback serving frontend/dist
   config.py          pydantic-settings; resolves app root, projects/prompts/static dirs, bundled TeX bin
-  launcher.py        `latexeditor` CLI entry (--host/--port/--projects-dir/--no-browser/--check)
+  launcher.py        `latexeditor` CLI entry: desktop window by default, or --browser / --no-browser
+  desktop.py         the Qt window: server thread, single instance, save on close, downloads, links
   models.py          all Pydantic request/response models (mirrored by hand in frontend/src/api/client.ts)
   routers/           projects.py, compile.py, ai.py (thin, delegate to services)
   services/
     projects.py      project/file CRUD, name + path-traversal validation, tree (hides aux files)
     compile.py       latexmk runner, cancel/supersede, process-tree kill, log parsing → diagnostics
     ai.py            ChatGPT/Gemini/OpenRouter; subscription CLIs (codex/gemini) or API keys; login flows
-backend/tests/test_app.py   28 unittest tests (real latexmk; see §7)
+backend/tests/test_app.py   30 unittest tests (real latexmk; see §7)
 frontend/src/
   App.tsx            ~1330 lines: all app state (projects, file, save, compile WS, layout, theme, panes)
   api/client.ts      typed fetch wrapper + TS mirrors of backend models
@@ -52,7 +54,7 @@ frontend/src/
                      preamble), latex.ts (scanner, escaping), slash.ts ("/" menu), elements.test.ts
   editor/            latexLanguage.ts (Monarch grammar LaTeX+BibTeX, completions/snippets),
                      latexThemes.ts (ink, dark+, monokai, light+), monacoSetup.ts (local Monaco, no CDN)
-  hooks/             spellcheck.ts (nspell, LaTeX masking, Monaco markers), useDebouncedCallback.ts,
+  hooks/             spellcheck.ts (markers), spell.worker.ts (nspell), proseWords.ts (LaTeX masking), useDebouncedCallback.ts,
                      useElementAtCursor.ts
   styles/app.css     the only stylesheet
 frontend/public/dicts/{en,fr}   Hunspell dicts (copied by scripts/copy-dicts.mjs on postinstall)
@@ -72,11 +74,21 @@ Dockerfile, docker-compose.yml
   - `PROMPTS_ROOT` is `<root>/prompts`.
   - `STATIC_ROOT` is `<root>/frontend/dist`.
 - **TeX discovery:** `tex_bin_dir` auto-detects a bundled TeX Live under `tex/bin`, `runtime/tex/bin` or **`dist-offline/latexeditor-offline/runtime/tex/bin`**, then picks the per-OS subfolder. So in the dev checkout the backend uses the 4 GB bundled TeX even though there is no `latexmk` on the host PATH. `build_compile_env()` puts it first on PATH and sets `max_print_line=1000` so log lines don't wrap and diagnostics parse cleanly.
-- **Other settings:** `AI_AUTH_MODE` (`auto|subscription|api`), `CODEX_CLI_BIN`, `GEMINI_CLI_BIN`, `*_API_KEY`, `AI_CLI_TIMEOUT_SECONDS`=120, `COMPILE_TIMEOUT_SECONDS`=90, `COMPILE_MAX_LOG_LINES`=4000, `AUTOCOMPILE_DEBOUNCE_MS`=1500, `HOST`=127.0.0.1, `PORT`=8000.
+- **Other settings:** `AI_AUTH_MODE` (`auto|subscription|api`), `CODEX_CLI_BIN`, `GEMINI_CLI_BIN`, `*_API_KEY`, `AI_CLI_TIMEOUT_SECONDS`=120, `COMPILE_TIMEOUT_SECONDS`=90, `COMPILE_MAX_LOG_LINES`=4000, `AUTOCOMPILE_DEBOUNCE_MS`=600, `HOST`=127.0.0.1, `PORT`=8000.
 - **Settings cache:** `get_settings()` is `lru_cache`d. Code that changes env at runtime has to call `get_settings.cache_clear()`, as AI config updates and the launcher do.
 
+### Desktop window (`backend/app/desktop.py`)
+- The API runs in a background thread of the same process, on 127.0.0.1 only. Port 47615 is fixed because the theme and layout live in `localStorage`, which is per address. If it is taken, any free port is used.
+- PySide6 is in `requirements-desktop.txt`, separate from `requirements.txt`, so Docker doesn't install it. It is pinned to 6.9 for older glibc and macOS versions.
+- Closing the window sends the page a `latexeditor:save` event, waits 300 ms, then asks the page to close. `beforeunload` still warns if saving failed.
+- A second launch with the same projects folder brings the open window forward.
+- Links to other sites open in the user's browser. "Open PDF" opens a second app window.
+- On exit, delete pages before their profile, or Qt crashes.
+- Windows has no console in this mode: start subprocesses with `creationflags=NO_CONSOLE` (`config.py`).
+- For tests without a screen: `QT_QPA_PLATFORM=offscreen` and `QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu`.
+
 ### Ways to run
-- **Offline bundle (main target):** `scripts/build-offline-bundle.sh` packs prebuilt UI, python-build-standalone runtimes, offline wheels and one shared Portable TeX Live (`texmf-dist` once, per-OS `bin/`). It targets linux x86_64/aarch64, macOS arm64/x86_64 and windows x86_64. `install.sh`/`install.ps1` install it with no network and no root, or run it in place with `--portable`. The user runs `latexeditor`.
+- **Offline bundle (main target):** `scripts/build-offline-bundle.sh` packs prebuilt UI, python-build-standalone runtimes, offline wheels and one shared Portable TeX Live (`texmf-dist` once, per-OS `bin/`). It targets linux x86_64/aarch64, macOS arm64/x86_64 and windows x86_64. `install.sh`/`install.ps1` install it with no network and no root, or run it in place with `--portable`. The user runs `latexeditor` or the menu entry. `--targets current` builds for one system only. If Qt cannot run, the installers set up `--browser`.
 - **Docker:** TeX Live scheme-full from `texlive/texlive:latest` on python:3.12-slim. The image is huge (6–8 GB+).
 - **Dev:** run `uvicorn app.main:app --reload` from `backend/` with `PROJECTS_ROOT`, `PROMPTS_ROOT` and `STATIC_ROOT` set, plus `npm run dev` in `frontend/`. Vite listens on 5173 and proxies `/api` (including WS) to :8000.
 
@@ -140,7 +152,7 @@ Dockerfile, docker-compose.yml
   - has no SyncTeX
 - **Diagnostics:** shown as Monaco markers. Clicking an entry in `LogPanel` jumps to its file and line.
 - **Outline:** lists sections parsed from the current source.
-- **Spellcheck:** nspell with EN/FR dictionaries. `maskLatex()` hides commands and math so they aren't checked, and results become Monaco markers under owner `"spellcheck"`.
+- **Spellcheck:** nspell with EN/FR dictionaries, in a web worker because loading the French one takes about 3 s. `maskLatex()` hides commands and math so they aren't checked, and results become Monaco markers under owner `"spellcheck"`.
 - **AI panel:** pick a provider, model and prompt template, plus sign-in and settings. Each message is sent **on its own**, with no conversation history going to the backend. The context sent is the current document plus diagnostics (`buildContext`). Replies can be inserted into the editor (`onInsertText`).
 - **Layout:** `react-resizable-panels`. Layout and theme persist in `localStorage`. Narrow screens use a pane switcher.
 - **Offline-safe:** Monaco, pdf.js, fonts and dictionaries are all bundled. Don't add CDN dependencies.
@@ -172,20 +184,21 @@ Dockerfile, docker-compose.yml
   - It binds 0.0.0.0, and the API has **no authentication** (CORS only allows localhost, but anyone who can reach the port can use it).
 - **Tests:**
   - frontend tests cover `elements/` only; no component tests and no linter config
+  - the Windows and macOS installers and windows have not been run on those systems since the desktop window was added
   - backend tests use `unittest`; pytest isn't installed in the venv
 - **Code shape:** `App.tsx` is large (~1330 lines) and could be split into hooks (compile, save, project). `client.ts` types are kept in sync with `models.py` by hand, so update both.
 
 ## 7. How to verify changes
 
 ```bash
-# Backend tests (real latexmk from the bundled TeX in dist-offline; ~20 s, 28 tests, all passing as of 2026-12-22)
+# Backend tests (real latexmk from the bundled TeX in dist-offline; ~15 s, 30 tests, all passing as of 2026-12-27)
 PYTHONPATH=backend backend/.venv/bin/python -m unittest discover -s backend/tests -v
 
 # Element tests (Node's own runner, needs Node 22.18+; typesets every element when dist-offline is present; ~40 s)
 cd frontend && npm test
 
 # Frontend type check / build
-cd frontend && npx tsc --noEmit        # passes as of 2026-12-22
+cd frontend && npx tsc --noEmit        # passes as of 2026-12-27
 cd frontend && npm run build           # tsc + vite build → frontend/dist (served by FastAPI)
 
 # Toolchain sanity
@@ -198,6 +211,7 @@ The tests set `PROJECTS_ROOT` to a temp dir. They compile with every engine and 
 - WebSocket disconnect killing latexmk (checked through `/proc`, so Linux only)
 - path traversal and symlink escapes
 - CORS
+- the server-only mode and the desktop window (needs PySide6; Linux only)
 - diagnostic parsing
 
 If `dist-offline/` is missing and no TeX is on PATH, the compile tests will fail.

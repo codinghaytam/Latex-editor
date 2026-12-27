@@ -62,6 +62,9 @@ fi
 if [[ -n "${DESKTOP_FILE}" && -f "${DESKTOP_FILE}" ]]; then
   rm -f "${DESKTOP_FILE}"
   echo "    Removed desktop entry: ${DESKTOP_FILE}"
+elif [[ "${DESKTOP_FILE}" == */LatexEditor.app && -d "${DESKTOP_FILE}" ]]; then
+  rm -rf "${DESKTOP_FILE}"
+  echo "    Removed app: ${DESKTOP_FILE}"
 fi
 
 if [[ -d "${INSTALL_DIR}" ]]; then

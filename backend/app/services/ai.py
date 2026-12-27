@@ -14,7 +14,7 @@ from typing import Literal
 import httpx
 from fastapi import HTTPException
 
-from app.config import _default_app_root, get_settings
+from app.config import NO_CONSOLE, _default_app_root, get_settings
 from app.models import (
     AiAuthFlowStatus,
     AiChatRequest,
@@ -142,6 +142,7 @@ def _codex_signed_in() -> bool:
             capture_output=True,
             text=True,
             timeout=5,
+            creationflags=NO_CONSOLE,
         )
         combined = f"{res.stdout}\n{res.stderr}".lower()
         return res.returncode == 0 and "not logged in" not in combined
@@ -425,6 +426,7 @@ async def start_login(provider: str) -> AiAuthFlowStatus:
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
+        creationflags=NO_CONSOLE,
     )
 
     session = _LoginSession(
@@ -551,6 +553,7 @@ async def logout(provider: str) -> ProviderStatus:
                 env=env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                creationflags=NO_CONSOLE,
             )
             await proc.wait()
     elif provider == "gemini":
@@ -649,6 +652,7 @@ async def _run_cli_subprocess(
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            creationflags=NO_CONSOLE,
         )
     except FileNotFoundError:
         raise HTTPException(status_code=502, detail=login_hint)

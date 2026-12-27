@@ -38,7 +38,7 @@ import { useDebouncedCallback } from "./hooks/useDebouncedCallback";
 import { useElementAtCursor } from "./hooks/useElementAtCursor";
 import { EDITOR_THEMES, type EditorThemeId } from "./editor/latexThemes";
 
-const DEFAULT_COMPILE_DEBOUNCE_MS = 1500;
+const DEFAULT_COMPILE_DEBOUNCE_MS = 600;
 const SAVE_DEBOUNCE_MS = 800;
 const LAYOUT_KEY = "latexeditor:main-layout";
 const THEME_KEY = "latexeditor:theme";
@@ -598,6 +598,15 @@ export default function App() {
     },
     [],
   );
+
+  // The desktop window asks for this just before it closes.
+  const flushRef = useRef(flushPendingSave);
+  flushRef.current = flushPendingSave;
+  useEffect(() => {
+    const save = () => void flushRef.current();
+    window.addEventListener("latexeditor:save", save);
+    return () => window.removeEventListener("latexeditor:save", save);
+  }, []);
 
   // Warn before leaving with unsaved edits.
   useEffect(() => {

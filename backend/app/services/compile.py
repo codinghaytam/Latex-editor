@@ -17,7 +17,7 @@ import weakref
 
 from fastapi import HTTPException
 
-from app.config import get_settings
+from app.config import NO_CONSOLE, get_settings
 from app.models import CompileDiagnostic, CompileResult, Engine
 from app.services.projects import load_settings, project_dir, resolve_under_project
 
@@ -327,6 +327,7 @@ def _signal_process_tree(proc: asyncio.subprocess.Process, hard: bool) -> None:
                     ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    creationflags=NO_CONSOLE,
                     check=False,
                 )
             else:
@@ -529,7 +530,7 @@ async def _run_compile(
 
     popen_kwargs: dict[str, object] = {}
     if sys.platform == "win32":
-        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | NO_CONSOLE  # type: ignore[attr-defined]
     else:
         popen_kwargs["start_new_session"] = True
 

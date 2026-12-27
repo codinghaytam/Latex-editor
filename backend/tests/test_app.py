@@ -6,14 +6,19 @@ Run from the repo root:
 
 from __future__ import annotations
 
+import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from unittest import mock
+import urllib.request
 
 _TMP = tempfile.mkdtemp(prefix="latexeditor-tests-")
 os.environ["PROJECTS_ROOT"] = _TMP
@@ -459,6 +464,66 @@ class WebSocketTests(BaseCase):
         with self.client.websocket_connect("/api/projects/wsquick/compile/ws") as ws:
             ws.close()
         self.assertEqual(self.client.get("/api/health").status_code, 200)
+
+
+class LauncherTests(unittest.TestCase):
+    def launch(self, *args: str, **env: str) -> subprocess.Popen[bytes]:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "app.launcher", *args],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, **env},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def free_port(self) -> int:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def wait_for_api(self, port: int) -> dict[str, object]:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as res:
+                    return json.load(res)
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.1)
+
+    def test_server_only_mode(self) -> None:
+        port = self.free_port()
+        proc = self.launch("--no-browser", "--port", str(port))
+        self.assertEqual(self.wait_for_api(port)["status"], "ok")
+        proc.terminate()
+        proc.wait(timeout=15)
+
+    @unittest.skipUnless(sys.platform == "linux" and importlib.util.find_spec("PySide6"), "needs Qt on Linux")
+    def test_desktop_window_serves_the_app_and_stops_cleanly(self) -> None:
+        port = self.free_port()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
+            env = {
+                "XDG_DATA_HOME": f"{home}/share",
+                "XDG_CONFIG_HOME": f"{home}/config",
+                "QT_QPA_PLATFORM": "offscreen",
+                "QTWEBENGINE_CHROMIUM_FLAGS": "--disable-gpu",
+            }
+            proc = self.launch("--port", str(port), **env)
+            self.assertEqual(self.wait_for_api(port)["status"], "ok")
+            time.sleep(3)  # let the page load, so that it can answer the close request
+
+            # Starting it again brings the open window forward and exits.
+            self.assertEqual(self.launch("--port", str(port), **env).wait(timeout=20), 0)
+            self.assertIsNone(proc.poll())
+
+            proc.terminate()
+            self.assertEqual(proc.wait(timeout=20), 0)
+            with self.assertRaises(OSError):
+                socket.create_connection(("127.0.0.1", port), timeout=1)
 
 
 if __name__ == "__main__":

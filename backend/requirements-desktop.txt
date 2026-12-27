@@ -1,0 +1,4 @@
+-r requirements.txt
+# Native desktop window (Qt WebEngine). Not needed for Docker or --no-browser.
+# 6.9 is the last series that supports glibc 2.28 and macOS 12.
+PySide6-Addons==6.9.3

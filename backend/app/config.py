@@ -2,10 +2,15 @@ from functools import lru_cache
 import os
 from pathlib import Path
 import platform
+import subprocess
 import sys
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+# The desktop window has no console, so Windows would open one for every tool it runs. 0 elsewhere.
+NO_CONSOLE: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _default_app_root() -> Path:
@@ -91,7 +96,7 @@ class Settings(BaseSettings):
     codex_cli_bin: str = "codex"
     gemini_cli_bin: str = "gemini"
     ai_cli_timeout_seconds: int = 120
-    autocompile_debounce_ms: int = 1500
+    autocompile_debounce_ms: int = 600
     compile_timeout_seconds: int = 90
     compile_max_log_lines: int = 4000
     host: str = "127.0.0.1"

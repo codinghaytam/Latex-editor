@@ -121,6 +121,17 @@ $env:PIP_DISABLE_PIP_VERSION_CHECK = "1"
 & $PythonExe -m pip install --no-index --find-links $WheelsDir --quiet -r (Join-Path $InstallDir "backend\requirements.txt")
 if ($LASTEXITCODE -ne 0) { throw "Offline pip install failed." }
 
+# The desktop window needs Qt. Fall back to the browser where Qt cannot run.
+$DesktopWindow = $false
+& $PythonExe -m pip install --no-index --find-links $WheelsDir --quiet -r (Join-Path $InstallDir "backend\requirements-desktop.txt")
+if ($LASTEXITCODE -eq 0) {
+  & $PythonExe -c "import PySide6.QtWebEngineWidgets"
+  $DesktopWindow = ($LASTEXITCODE -eq 0)
+}
+if (-not $DesktopWindow) {
+  Write-Host "    Note: the desktop window cannot run on this system. Using the web browser instead."
+}
+
 # 4. Wire Portable TeX Live (includes bundled tlpkg/tlperl for latexmk)
 $TexBinResolved = ""
 $TexPerlBin = ""
@@ -163,6 +174,8 @@ if ($TexBinResolved) {
   }
 }
 
+$DefaultArgs = if ($DesktopWindow) { "%*" } else { "--browser %*" }
+
 @"
 @echo off
 setlocal
@@ -171,8 +184,41 @@ if not defined PROJECTS_ROOT set "PROJECTS_ROOT=$ProjectsDir"
 set "PROMPTS_ROOT=$InstallDir\prompts"
 set "STATIC_ROOT=$InstallDir\frontend\dist"
 set "PYTHONPATH=$InstallDir\backend;%PYTHONPATH%"
-$TexEnvLines"$PythonExe" -m app.launcher %*
+$TexEnvLines"$PythonExe" -m app.launcher $DefaultArgs
 "@ | Set-Content -Encoding ASCII -Path $LauncherCmd
+
+# Started by the Start Menu shortcut through pythonw.exe, so no console window appears.
+$LauncherPyw = Join-Path $BinDir "latexeditor.pyw"
+$PythonW = Join-Path (Split-Path -Parent $PythonExe) "pythonw.exe"
+$UseWindow = $DesktopWindow -and (Test-Path $PythonW)
+if ($UseWindow) {
+  @"
+import os
+import sys
+
+os.environ["LATEXEDITOR_HOME"] = r"$InstallDir"
+os.environ.setdefault("PROJECTS_ROOT", r"$ProjectsDir")
+os.environ["PROMPTS_ROOT"] = r"$InstallDir\prompts"
+os.environ["STATIC_ROOT"] = r"$InstallDir\frontend\dist"
+tex_bin = r"$TexBinResolved"
+if tex_bin:
+    os.environ["TEX_BIN_DIR"] = tex_bin
+    extra = [p for p in (tex_bin, r"$TexPerlBin") if p]
+    os.environ["PATH"] = os.pathsep.join([*extra, os.environ.get("PATH", "")])
+sys.path.insert(0, r"$InstallDir\backend")
+
+try:
+    from app.launcher import main
+
+    code = main([])
+except Exception as exc:
+    import ctypes
+
+    ctypes.windll.user32.MessageBoxW(None, f"LatexEditor could not start.\n\n{exc}", "LatexEditor", 0x10)
+    code = 1
+sys.exit(code)
+"@ | Set-Content -Encoding UTF8 -Path $LauncherPyw
+}
 
 $PortableCmd = ""
 $ShortcutPath = ""
@@ -201,7 +247,12 @@ call "$LauncherCmd" %*
     try {
       $WshShell = New-Object -ComObject WScript.Shell
       $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
-      $Shortcut.TargetPath = $LauncherCmd
+      if ($UseWindow) {
+        $Shortcut.TargetPath = $PythonW
+        $Shortcut.Arguments = "`"$LauncherPyw`""
+      } else {
+        $Shortcut.TargetPath = $LauncherCmd
+      }
       $Shortcut.WorkingDirectory = $InstallDir
       $Shortcut.Description = "LatexEditor (Offline Local LaTeX IDE)"
       $Shortcut.Save()

@@ -1,6 +1,6 @@
 # LatexEditor
 
-Local, single-user LaTeX web IDE. Run it either via the **Docker-free offline cross-OS bundle** (Linux, macOS, Windows — zero downloads on the target machine) or via **Docker**.
+Local, single-user LaTeX editor that runs in its own desktop window. No web browser is needed. Run it either via the **Docker-free offline cross-OS bundle** (Linux, macOS, Windows — zero downloads on the target machine) or via **Docker**, which uses your browser.
 
 ## Option 1 — Offline Cross-OS Bundle (No Docker, Zero Downloads on Target)
 
@@ -9,6 +9,9 @@ Build one transferable bundle containing the pre-built offline UI (with local Mo
 ```bash
 # Run once on a machine with internet access
 ./scripts/build-offline-bundle.sh --tex-scheme medium --archive tar.gz
+
+# Smaller: only for the system you are on
+./scripts/build-offline-bundle.sh --targets current --archive tar.gz
 ```
 
 Transfer `dist-offline/latexeditor-offline/` (or the packed archive) to any Linux (`x86_64`/`aarch64`), macOS (`arm64`/`x86_64`), or Windows (`x86_64`) machine and install **completely offline** (no Docker, no admin/root, no downloads):
@@ -17,8 +20,12 @@ Transfer `dist-offline/latexeditor-offline/` (or the packed archive) to any Linu
 # Linux / macOS
 ./install.sh                  # installs to ~/.local/share/latexeditor (or ~/Library/Application Support/LatexEditor)
 ./install.sh --portable       # or run in-place directly from a USB/folder without copying TeX Live
-latexeditor                   # starts server on 127.0.0.1:8000 and opens browser
+latexeditor                   # opens the desktop window (also in the applications menu)
+latexeditor --browser         # use the web browser instead
+latexeditor --no-browser      # only run the server, on 127.0.0.1:8000
 ```
+
+The window needs glibc 2.28 (2.39 on ARM), macOS 12 or Windows 10. On older systems the installer sets up the browser version. AI sign-in pages still open in your browser.
 
 ```powershell
 # Windows (PowerShell, no admin required)
@@ -70,7 +77,7 @@ API keys remain supported as an optional fallback (or for OpenRouter):
 | `OPENAI_API_KEY` | Optional OpenAI API fallback for ChatGPT |
 | `GEMINI_API_KEY` | Optional Gemini API fallback for Gemini |
 | `OPENROUTER_API_KEY` | Optional OpenRouter API key |
-| `AUTOCOMPILE_DEBOUNCE_MS` | Server-side hint (UI debounces ~1.5s) |
+| `AUTOCOMPILE_DEBOUNCE_MS` | Wait after the last keystroke before autocompile (default: 600) |
 
 Without a CLI login or API key, the editor and compile still work; AI chat shows setup instructions.
 
@@ -85,6 +92,13 @@ Without a CLI login or API key, the editor and compile still work; AI chat shows
 ## Dual-dev (optional)
 
 Production: FastAPI serves the built frontend from the image.
+
+Desktop window from a checkout (after `npm run build` in `frontend/`):
+
+```bash
+cd backend && pip install -r requirements-desktop.txt
+python -m app.launcher
+```
 
 Local UI iteration without rebuilding the image:
 

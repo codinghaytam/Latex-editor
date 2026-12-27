@@ -25,22 +25,40 @@ def _open_browser_when_ready(host: str, port: int, timeout_s: float = 15.0) -> N
             time.sleep(0.2)
 
 
+def _desktop_status() -> str:
+    try:
+        import app.desktop  # noqa: F401
+    except ImportError as exc:
+        return f"not available ({exc})"
+    return "ok"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="latexeditor",
-        description="Run LatexEditor locally without Docker.",
+        description="Open LatexEditor in its own desktop window.",
     )
-    parser.add_argument("--host", default=None, help="Bind host (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=None, help="Bind port (default: 8000)")
+    parser.add_argument(
+        "--host",
+        default=None,
+        help="Address to listen on with --browser or --no-browser (default: 127.0.0.1)",
+    )
+    parser.add_argument("--port", type=int, default=None, help="Port to use")
     parser.add_argument(
         "--projects-dir",
         default=None,
         help="Override projects directory (default: PROJECTS_ROOT or bundle projects/)",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--browser",
+        action="store_true",
+        help="Use the web browser instead of the desktop window.",
+    )
+    mode.add_argument(
         "--no-browser",
         action="store_true",
-        help="Do not automatically open the web browser on startup.",
+        help="Only run the server, without a window or browser.",
     )
     parser.add_argument(
         "--check",
@@ -72,13 +90,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Frontend UI  : {settings.static_root} ({'ok' if ui_ok else 'missing'})")
         print(f"TeX bin dir  : {settings.tex_bin_dir or '(system PATH)'}")
         print(f"latexmk      : {latexmk or 'NOT FOUND'}")
+        print(f"Desktop window: {_desktop_status()}")
         return 0 if (ui_ok and prompts_ok) else 1
 
     settings.projects_root.mkdir(parents=True, exist_ok=True)
+
+    if not args.browser and not args.no_browser:
+        try:
+            from app import desktop
+        except ImportError as exc:
+            print(
+                f"The desktop window is not available ({exc}).\n"
+                "Install it with: pip install -r backend/requirements-desktop.txt\n"
+                "Or use the web browser: latexeditor --browser",
+                file=sys.stderr,
+            )
+            return 1
+        return desktop.run(settings, args.port)
+
     host = args.host or settings.host
     port = args.port or settings.port
 
-    if not args.no_browser:
+    if args.browser:
         threading.Thread(
             target=_open_browser_when_ready,
             args=(host, port),

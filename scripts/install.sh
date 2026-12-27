@@ -179,6 +179,17 @@ PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     --quiet \
     -r "${INSTALL_DIR}/backend/requirements.txt"
 
+# The desktop window needs Qt, which some older systems cannot run. Fall back to the browser there.
+DESKTOP_WINDOW=0
+if PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    "${PYTHON_BIN}" -m pip install --no-index --find-links "${WHEELS_DIR}" --quiet \
+      -r "${INSTALL_DIR}/backend/requirements-desktop.txt" \
+  && PYTHONPATH="${INSTALL_DIR}/backend" "${PYTHON_BIN}" -c "import app.desktop"; then
+  DESKTOP_WINDOW=1
+else
+  echo "    Note: the desktop window cannot run on this system (see above). Using the web browser instead."
+fi
+
 # 4. Wire Portable TeX Live (copy only this OS's binaries in standard mode)
 TEX_BIN_RESOLVED=""
 if [[ -d "${BUNDLE_TEX_DIR}/bin/${TL_PLATFORM}" ]]; then
@@ -224,8 +235,15 @@ EOF
 fi
 
 cat >> "${LAUNCHER}" <<EOF
+EOF
+if [[ "${DESKTOP_WINDOW}" -eq 1 ]]; then
+  echo "exec \"${PYTHON_BIN}\" -m app.launcher \"\$@\"" >> "${LAUNCHER}"
+else
+  cat >> "${LAUNCHER}" <<EOF
+if [[ \$# -eq 0 ]]; then set -- --browser; fi
 exec "${PYTHON_BIN}" -m app.launcher "\$@"
 EOF
+fi
 chmod +x "${LAUNCHER}"
 
 DESKTOP_FILE=""
@@ -245,18 +263,41 @@ else
 Type=Application
 Name=LatexEditor
 Comment=Local offline LaTeX IDE
-Exec=${LAUNCHER}
-Terminal=true
+Exec="${LAUNCHER}"
+Icon=${INSTALL_DIR}/frontend/dist/bird.svg
+Terminal=$( [[ "${DESKTOP_WINDOW}" -eq 1 ]] && echo false || echo true )
+StartupWMClass=latexeditor
 Categories=Office;Education;Development;
 EOF
     elif [[ "${OS_NAME}" == "Darwin" ]]; then
       mkdir -p "$HOME/Applications"
-      DESKTOP_FILE="$HOME/Applications/LatexEditor.command"
-      cat > "${DESKTOP_FILE}" <<EOF
-#!/usr/bin/env bash
-exec "${LAUNCHER}" "\$@"
+      rm -f "$HOME/Applications/LatexEditor.command"  # from versions that opened a browser
+      if [[ "${DESKTOP_WINDOW}" -eq 1 ]]; then
+        DESKTOP_FILE="$HOME/Applications/LatexEditor.app"
+        APP_EXE="${DESKTOP_FILE}/Contents/MacOS/LatexEditor"
+        mkdir -p "$(dirname "${APP_EXE}")"
+        cat > "${DESKTOP_FILE}/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>LatexEditor</string>
+  <key>CFBundleIdentifier</key><string>local.latexeditor</string>
+  <key>CFBundleExecutable</key><string>LatexEditor</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
 EOF
-      chmod +x "${DESKTOP_FILE}"
+      else
+        DESKTOP_FILE="$HOME/Applications/LatexEditor.command"
+        APP_EXE="${DESKTOP_FILE}"
+      fi
+      cat > "${APP_EXE}" <<EOF
+#!/usr/bin/env bash
+exec "${LAUNCHER}"
+EOF
+      chmod +x "${APP_EXE}"
     fi
   fi
 fi

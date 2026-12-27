@@ -135,7 +135,7 @@ mkdir -p "${OUTPUT_DIR}/app/backend" "${OUTPUT_DIR}/app/frontend/dist" \
          "${OUTPUT_DIR}/app/prompts" "${OUTPUT_DIR}/app/projects-template"
 
 cp -a "${REPO_ROOT}/backend/app" "${OUTPUT_DIR}/app/backend/"
-cp -a "${REPO_ROOT}/backend/requirements.txt" "${OUTPUT_DIR}/app/backend/"
+cp -a "${REPO_ROOT}/backend/requirements.txt" "${REPO_ROOT}/backend/requirements-desktop.txt" "${OUTPUT_DIR}/app/backend/"
 find "${OUTPUT_DIR}/app/backend" -type d -name "__pycache__" -exec rm -rf {} +
 find "${OUTPUT_DIR}/app/backend" -type f -name "*.py[co]" -delete
 
@@ -271,12 +271,12 @@ fi
 if [[ "${SKIP_WHEELS}" -eq 0 ]]; then
   echo "==> [5/6] Downloading offline Python wheels for targets..."
   mkdir -p "${OUTPUT_DIR}/runtime/wheels"
-  "${HOST_PYTHON}" - "${REPO_ROOT}/backend/requirements.txt" "${PYTHON_MINOR}" "${OUTPUT_DIR}/runtime/wheels" "${TARGET_LIST[@]}" <<'PY'
+  "${HOST_PYTHON}" - "${REPO_ROOT}/backend" "${PYTHON_MINOR}" "${OUTPUT_DIR}/runtime/wheels" "${TARGET_LIST[@]}" <<'PY'
 import subprocess
 import sys
 from pathlib import Path
 
-req_file = Path(sys.argv[1])
+backend_dir = Path(sys.argv[1])
 py_minor = sys.argv[2]
 py_nodot = py_minor.replace(".", "")
 wheels_root = Path(sys.argv[3])
@@ -284,16 +284,17 @@ targets = sys.argv[4:]
 
 PLATFORMS = {
     "linux-x86_64": ["manylinux2014_x86_64", "manylinux_2_17_x86_64", "manylinux_2_28_x86_64", "linux_x86_64"],
-    "linux-aarch64": ["manylinux2014_aarch64", "manylinux_2_17_aarch64", "manylinux_2_28_aarch64", "linux_aarch64"],
-    "macos-arm64": ["macosx_11_0_arm64", "macosx_12_0_arm64", "macosx_13_0_arm64", "macosx_14_0_arm64"],
-    "macos-x86_64": ["macosx_10_15_x86_64", "macosx_11_0_x86_64", "macosx_12_0_x86_64"],
+    "linux-aarch64": ["manylinux2014_aarch64", "manylinux_2_17_aarch64", "manylinux_2_28_aarch64", "manylinux_2_39_aarch64", "linux_aarch64"],
+    "macos-arm64": ["macosx_11_0_arm64", "macosx_12_0_arm64", "macosx_13_0_arm64", "macosx_14_0_arm64", "macosx_12_0_universal2"],
+    "macos-x86_64": ["macosx_10_15_x86_64", "macosx_11_0_x86_64", "macosx_12_0_x86_64", "macosx_12_0_universal2"],
     "windows-x86_64": ["win_amd64"],
 }
 
 raw_reqs = [
     line.strip()
-    for line in req_file.read_text(encoding="utf-8").splitlines()
-    if line.strip() and not line.strip().startswith("#")
+    for name in ("requirements.txt", "requirements-desktop.txt")
+    for line in (backend_dir / name).read_text(encoding="utf-8").splitlines()
+    if line.strip() and not line.strip().startswith(("#", "-r"))
 ]
 
 # Expand uvicorn[standard] per target OS so cross-platform `pip download`
@@ -322,6 +323,8 @@ for target in targets:
         "--python-version", py_minor,
         "--implementation", "cp",
         "--abi", f"cp{py_nodot}",
+        "--abi", "abi3",
+        "--abi", "none",
         "--only-binary=:all:",
     ]
     for plat in PLATFORMS[target]:
